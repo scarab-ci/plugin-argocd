@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [{"name":"plugin-argocd","target":"plugin"},{"name":"fake-argocd","target":"fake"}]
+        image: [{"name":"plugin-argocd","target":"plugin"}]
         platform: ${{ fromJSON(github.event_name == 'pull_request' && '["linux/amd64"]' || '["linux/amd64","linux/arm64"]') }}
     steps:
       - uses: actions/checkout@v4

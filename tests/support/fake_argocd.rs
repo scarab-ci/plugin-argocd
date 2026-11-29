@@ -1,10 +1,6 @@
 //! A fake Argo CD API server: just enough of Argo's REST API for the
 //! reporter — list, get, managed resources and the NDJSON watch stream —
-//! plus a control API (`/_fake/…`) a test or `just test e2e` drives.
-//!
-//! Self-contained on purpose (axum, futures, serde, tokio only): the
-//! `fake-argocd` binary and the tests (`tests/support`) `#[path]`-include this
-//! file, so the local verification and the tests drive the same server.
+//! plus a control API (`/_fake/…`) a test drives.
 //!
 //! A control call describes an Application compactly ([`FakeAppSpec`]) and
 //! the fake renders the shapes Argo serves: the `Application` (status, an
