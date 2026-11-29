@@ -1,0 +1,7 @@
+[
+  { "method": "GET", "path": "/_scarab/plugin/v1/whoami" },
+  { "method": "GET", "path": "/_scarab/plugin/v1/connections/argocd/{*rest}" },
+  { "method": "GET", "path": "/v1/orgs/{org}/gates" },
+  { "method": "POST", "path": "/v1/runs/{id}/gates/{step}/release" },
+  { "method": "POST", "path": "/v1/runs/{id}/gates/{step}/note" }
+]
