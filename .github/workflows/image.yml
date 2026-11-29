@@ -1,0 +1,119 @@
+# The plugin image, built per architecture on a native runner.
+#
+# Pull request: amd64 only, built and not pushed, to catch a broken
+# Dockerfile. Push to main or a `v*` tag: amd64 and arm64, each pushed by
+# digest, then joined into one multi-arch image tagged `sha-<commit>`, `edge`
+# (main) or the version (tags). An org admin installs the plugin by digest;
+# the job summary prints each image's digest.
+name: image
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  build:
+    runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [{"name":"plugin-argocd","target":"plugin"},{"name":"fake-argocd","target":"fake"}]
+        platform: ${{ fromJSON(github.event_name == 'pull_request' && '["linux/amd64"]' || '["linux/amd64","linux/arm64"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v4
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build ${{ matrix.image.name }} (${{ matrix.platform }})
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: ${{ matrix.image.target }}
+          platforms: ${{ matrix.platform }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          push: ${{ github.event_name != 'pull_request' }}
+          outputs: ${{ github.event_name != 'pull_request' && format('type=image,name={0}/{1}/{2},push-by-digest=true,name-canonical=true,push=true', env.REGISTRY, github.repository_owner, matrix.image.name) || 'type=cacheonly' }}
+          cache-from: type=gha,scope=${{ matrix.image.name }}-${{ matrix.platform }}
+          cache-to: ${{ github.event_name != 'pull_request' && format('type=gha,mode=max,scope={0}-{1}', matrix.image.name, matrix.platform) || '' }}
+      - name: Export digest
+        if: github.event_name != 'pull_request'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p /tmp/digests
+          touch "/tmp/digests/${DIGEST#sha256:}"
+      - name: Upload digest
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: digests-${{ matrix.image.name }}-${{ strategy.job-index }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: /tmp/digests
+          pattern: digests-*
+      - uses: docker/setup-buildx-action@v4
+      - name: Docker metadata (tags)
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: img
+          tags: |
+            type=sha,format=long
+            type=edge,branch=main
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Create and push the multi-arch images
+        env:
+          IMAGE_BASE: ${{ env.REGISTRY }}/${{ github.repository_owner }}
+          SOURCE: https://github.com/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mapfile -t tags < <(jq -r '.tags[] | sub("^img:"; "")' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          for img in $(ls /tmp/digests | sed -E 's/^digests-(.*)-[0-9]+$/\1/' | sort -u); do
+            args=()
+            for t in "${tags[@]}"; do args+=(-t "$IMAGE_BASE/$img:$t"); done
+            mapfile -t sources < <(for f in /tmp/digests/digests-"$img"-[0-9]*/*; do
+              echo "$IMAGE_BASE/$img@sha256:$(basename "$f")"; done)
+            docker buildx imagetools create \
+              --annotation "index:org.opencontainers.image.source=$SOURCE" \
+              "${args[@]}" "${sources[@]}"
+            digest=$(docker buildx imagetools inspect "$IMAGE_BASE/$img:${tags[0]}" --format '{{json .Manifest.Digest}}' | tr -d '"')
+            echo "**$img**: \`$IMAGE_BASE/$img@$digest\`" >> "$GITHUB_STEP_SUMMARY"
+          done
