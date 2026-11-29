@@ -91,7 +91,7 @@ async fn wait_live_releases_the_wait_with_the_synced_revision_once_argo_reports_
     w.fake
         .put_app("argocd", "payments-api", spec("OutOfSync", "Healthy", None));
     let report = standby::gates_once(&w.broker, &w.api).await.unwrap();
-    assert_eq!(report.waiting, [key.clone()], "{report:?}");
+    assert_eq!(report.waiting, std::slice::from_ref(&key), "{report:?}");
     assert!(w.answers().is_empty());
     let notes = w.notes();
     assert_eq!(notes.len(), 1, "{notes:?}");
@@ -107,7 +107,7 @@ async fn wait_live_releases_the_wait_with_the_synced_revision_once_argo_reports_
     other.images = vec!["ghcr.io/acme/payments-api:1.4.1".into()];
     w.fake.put_app("argocd", "payments-api", other);
     let report = standby::gates_once(&w.broker, &w.api).await.unwrap();
-    assert_eq!(report.waiting, [key.clone()], "{report:?}");
+    assert_eq!(report.waiting, std::slice::from_ref(&key), "{report:?}");
     assert!(w.answers().is_empty());
     let notes = w.notes();
     assert_eq!(notes.len(), 2, "{notes:?}");

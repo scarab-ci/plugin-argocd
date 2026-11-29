@@ -1,0 +1,6 @@
+[toolchain]
+# An exact release, not `stable`: rustfmt ships with the toolchain, so a moving
+# channel moves what `cargo fmt --check` calls formatted. Kept equal to the
+# scarab repository's pin.
+channel = "1.97.0"
+components = ["rustfmt", "clippy"]

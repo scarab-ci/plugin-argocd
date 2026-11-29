@@ -1,8 +1,8 @@
 [package]
 name = "scarab-plugin-argocd"
-edition.workspace = true
-version.workspace = true
-license.workspace = true
+edition = "2021"
+version = "0.9.0"
+license = "AGPL-3.0-only"
 
 # The Argo CD Plugin (ADR-0072 §5/§11): reads Argo CD through the
 # CredentialBroker's read proxy. ADR-0074 removed the Deployment record it used
@@ -37,20 +37,20 @@ required-features = ["fake"]
 fake = ["dep:axum"]
 
 [dependencies]
-tokio = { workspace = true, features = ["signal"] }
-reqwest = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
-tracing = { workspace = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "sync", "net", "signal"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1" }
+tracing = { version = "0.1" }
 # The one backend beside the `tracing` facade: a binary has to install a
 # subscriber or its logs go nowhere. Kept to the fmt/env-filter/json layer the
 # server uses, so plugin and server logs read alike.
-tracing-subscriber = { workspace = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # The gate pass reads several Applications at once (`buffer_unordered`); the
 # `fake` binary uses its streams too.
-futures = { workspace = true }
+futures = { version = "0.3" }
 # `fake` only.
-axum = { workspace = true, optional = true }
+axum = { version = "0.8", optional = true }
 
 [dev-dependencies]
 # The tests run the plugin against a fake broker (tests/support/fake_broker.rs)
@@ -59,6 +59,6 @@ axum = { workspace = true, optional = true }
 # core crate: the manifest types and the read-rule matcher core's broker uses,
 # so the fake applies `manifest.json` as core does. Test-only: none of these
 # is linked into the plugin binary.
-scarab-plugin = { workspace = true }
-axum = { workspace = true }
-tower = { workspace = true, features = ["util"] }
+scarab-plugin = { git = "https://github.com/thulasi-ram/scarab-ci", tag = "v0.9.0" }
+axum = { version = "0.8" }
+tower = { version = "0.5", features = ["util"] }
