@@ -103,13 +103,17 @@ async fn a_killed_installation_is_refused_and_the_loop_survives_it() {
     cfg.request_timeout = Duration::from_secs(5);
     let (stop, rx) = watch::channel(false);
     let task = tokio::spawn(standby::run(cfg, rx));
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!task.is_finished(), "a refused check is not fatal");
+    // Two refused checks, so the loop went on after the first.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while w.whoami_calls() < before + 2 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     assert!(
         w.whoami_calls() >= before + 2,
         "the loop checked again after a refusal: {} whoami calls",
         w.whoami_calls() - before
     );
+    assert!(!task.is_finished(), "a refused check is not fatal");
     stop.send(true).unwrap();
     tokio::time::timeout(Duration::from_secs(10), task)
         .await

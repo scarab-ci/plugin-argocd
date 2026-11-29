@@ -4,8 +4,7 @@
 //!
 //! Self-contained on purpose (axum, futures, serde, tokio only): the
 //! `fake-argocd` binary and the tests (`tests/support`) `#[path]`-include this
-//! file, so the server the local verification drives is the very one the
-//! tests assert against.
+//! file, so the local verification and the tests drive the same server.
 //!
 //! A control call describes an Application compactly ([`FakeAppSpec`]) and
 //! the fake renders the shapes Argo serves: the `Application` (status, an
