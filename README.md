@@ -32,8 +32,7 @@ An org admin installs it like any other plugin:
 ```sh
 cargo test --all-features
 cargo clippy --all-targets --all-features -- -D warnings
-docker build -t plugin-argocd .              # the plugin image
-docker build --target fake -t fake-argocd .  # a fake Argo CD for tests
+docker build -t plugin-argocd .
 ```
 
 The tests run the plugin against a fake broker and a fake Argo CD, both in
@@ -46,9 +45,6 @@ and `tests/broker_routes.rs` checks it calls no others. Scarab keeps a copy at
 `crates/scarab-server/tests/fixtures/plugins/argocd-broker-routes.json` and
 checks its broker serves each one. When this file changes, change that copy
 in the same release.
-
-The `fake` image (`ghcr.io/scarab-ci/fake-argocd`) is what Scarab's
-end-to-end suite runs as Argo CD.
 
 ## License
 
