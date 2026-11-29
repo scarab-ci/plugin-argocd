@@ -3,9 +3,9 @@
 //! plus a control API (`/_fake/…`) a test or `just test e2e` drives.
 //!
 //! Self-contained on purpose (axum, futures, serde, tokio only): the
-//! `fake-argocd` binary and the contract test both `#[path]`-include this
+//! `fake-argocd` binary and the tests (`tests/support`) `#[path]`-include this
 //! file, so the server the local verification drives is the very one the
-//! contract test asserts against.
+//! tests assert against.
 //!
 //! A control call describes an Application compactly ([`FakeAppSpec`]) and
 //! the fake renders the shapes Argo serves: the `Application` (status, an

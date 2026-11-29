@@ -1,178 +1,29 @@
-//! The `wait-live` gate pass ([`resolve_pass`]) against a fake broker on a
-//! 127.0.0.1 listener: its read proxy forwards to the in-process fake Argo CD
-//! (`src/bin/fake-argocd/server.rs`) and adds the Argo token, as the real
-//! broker does, and its gate API lists the open waits and records each
-//! answer. A test can make one Argo path hang, answer late, or answer with an
-//! error status.
-//!
-//! The real broker and gate API are covered by `contract.rs` and
-//! `wait_live.rs` (Postgres). This file needs no database, so it can pin what
-//! the pass does when Argo or the broker misbehave.
+//! The `wait-live` gate pass ([`resolve_pass`]) against the fake broker
+//! (`tests/support/fake_broker.rs`): its read proxy forwards to the
+//! in-process fake Argo CD and adds the Argo token, and its gate API lists
+//! the open waits and records each answer. A test can make one Argo path
+//! hang, answer late, or answer with an error status, so these cases pin
+//! what the pass does when Argo or the broker misbehave. `wait_live.rs`
+//! covers what the plugin answers as Argo moves; core's own tests cover what
+//! core does with the answer.
 
-#[path = "../src/bin/fake-argocd/server.rs"]
-mod fake_argocd;
+mod support;
 
-use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::body::Body;
-use axum::extract::{Path, State};
-use axum::http::{HeaderMap, Request, StatusCode, Uri};
-use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
-use axum::{Json, Router};
 use serde_json::{json, Value};
-use tower::ServiceExt;
 
-use fake_argocd::{FakeAppSpec, FakeArgo};
 use scarab_plugin_argocd::broker::Broker;
 use scarab_plugin_argocd::gates::{resolve_pass, GateApi, PassReport, GATE_READS_AT_ONCE};
+use support::fake_argocd::{FakeAppSpec, FakeArgo};
+use support::fake_broker::{pending_gate, token_file, FakeBroker, Upstream, ARGO_TOKEN, ORG};
 
-const ORG: &str = "acme";
 const RUN: &str = "run-1";
 const IMAGE: &str = "ghcr.io/acme/web:1.4.2";
 const REVISION: &str = "9f1c2e7b9f1c2e7b9f1c2e7b9f1c2e7b9f1c2e7b";
-/// The Argo token only the broker holds.
-const ARGO_TOKEN: &str = "argo-api-token-s3cr3t";
-const PROXY_PREFIX: &str = "/_scarab/plugin/v1/connections/argocd";
-
-/// What the fake broker does with one Argo path instead of forwarding it.
-#[derive(Clone)]
-enum Upstream {
-    /// Never answers: the plugin's request timeout ends it.
-    Hang,
-    /// Answers after this long.
-    Delay(Duration),
-    /// Answers this status, with a `Retry-After: 1` on a 429 or 503.
-    Status(u16),
-}
-
-/// One request the plugin made, as the broker saw it.
-#[derive(Debug, Clone)]
-struct Seen {
-    path_and_query: String,
-    authorization: Option<String>,
-}
-
-#[derive(Default)]
-struct Inner {
-    pending: Vec<Value>,
-    upstream: HashMap<String, Upstream>,
-    release_status: HashMap<String, u16>,
-    proxied: Vec<Seen>,
-    api: Vec<Seen>,
-    /// `(step, body)` of every release the gate API accepted or refused.
-    answers: Vec<(String, Value)>,
-}
-
-#[derive(Clone)]
-struct FakeBroker {
-    inner: Arc<Mutex<Inner>>,
-    argo: Router,
-    in_flight: Arc<AtomicUsize>,
-    most_in_flight: Arc<AtomicUsize>,
-}
-
-impl FakeBroker {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(|p| p.into_inner())
-    }
-}
-
-fn authorization(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string)
-}
-
-/// Decrements the in-flight count however the handler ends (a client that
-/// times out drops it).
-struct InFlight(Arc<AtomicUsize>);
-
-impl Drop for InFlight {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-async fn proxy(State(b): State<FakeBroker>, uri: Uri, headers: HeaderMap) -> Response {
-    let now = b.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
-    b.most_in_flight.fetch_max(now, Ordering::SeqCst);
-    let _guard = InFlight(b.in_flight.clone());
-    let pq = uri.path_and_query().map(|p| p.as_str()).unwrap_or("");
-    let argo_pq = pq.strip_prefix(PROXY_PREFIX).unwrap_or(pq).to_string();
-    let argo_path = argo_pq.split('?').next().unwrap_or("").to_string();
-    let upstream = {
-        let mut inner = b.lock();
-        inner.proxied.push(Seen {
-            path_and_query: argo_pq.clone(),
-            authorization: authorization(&headers),
-        });
-        inner.upstream.get(&argo_path).cloned()
-    };
-    match upstream {
-        Some(Upstream::Hang) => return std::future::pending::<Response>().await,
-        Some(Upstream::Delay(d)) => tokio::time::sleep(d).await,
-        Some(Upstream::Status(s)) => {
-            let status = StatusCode::from_u16(s).unwrap();
-            let mut resp =
-                (status, Json(json!({ "error": format!("upstream {s}") }))).into_response();
-            if s == 429 || s == 503 {
-                resp.headers_mut()
-                    .insert("retry-after", "1".parse().unwrap());
-            }
-            return resp;
-        }
-        None => {}
-    }
-    // The broker's own credential, never the plugin's.
-    let req = Request::builder()
-        .uri(argo_pq)
-        .header("authorization", format!("Bearer {ARGO_TOKEN}"))
-        .body(Body::empty())
-        .unwrap();
-    b.argo.clone().oneshot(req).await.unwrap().into_response()
-}
-
-async fn list_gates(State(b): State<FakeBroker>, uri: Uri, headers: HeaderMap) -> Json<Value> {
-    let mut inner = b.lock();
-    inner.api.push(Seen {
-        path_and_query: uri.to_string(),
-        authorization: authorization(&headers),
-    });
-    Json(json!({ "gates": inner.pending.clone(), "next": null }))
-}
-
-async fn release(
-    State(b): State<FakeBroker>,
-    Path((run, step)): Path<(String, String)>,
-    uri: Uri,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Response {
-    let mut inner = b.lock();
-    inner.api.push(Seen {
-        path_and_query: uri.to_string(),
-        authorization: authorization(&headers),
-    });
-    inner.answers.push((step.clone(), body));
-    if let Some(s) = inner.release_status.get(&step) {
-        let status = StatusCode::from_u16(*s).unwrap();
-        return (
-            status,
-            Json(json!({ "error": "the wait is no longer open" })),
-        )
-            .into_response();
-    }
-    inner
-        .pending
-        .retain(|g| !(g["run"] == run.as_str() && g["step"] == step.as_str()));
-    Json(json!({})).into_response()
-}
 
 struct World {
     fake: FakeArgo,
@@ -182,42 +33,10 @@ struct World {
     broker_token: PathBuf,
 }
 
-fn token_file(name: &str, value: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "scarab-argocd-gate-pass-{}-{name}-{}",
-        std::process::id(),
-        rand_suffix()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("token");
-    std::fs::write(&path, value).unwrap();
-    path
-}
-
-fn rand_suffix() -> u64 {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    N.fetch_add(1, Ordering::SeqCst) as u64
-}
-
 impl World {
     async fn new(request_timeout: Duration) -> Self {
         let fake = FakeArgo::new(Some(ARGO_TOKEN.into()));
-        let fb = FakeBroker {
-            inner: Arc::default(),
-            argo: fake_argocd::router(fake.clone()),
-            in_flight: Arc::default(),
-            most_in_flight: Arc::default(),
-        };
-        let app = Router::new()
-            .route(&format!("{PROXY_PREFIX}/{{*rest}}"), get(proxy))
-            .route("/v1/orgs/{org}/gates", get(list_gates))
-            .route("/v1/runs/{run}/gates/{step}/release", post(release))
-            .with_state(fb.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
+        let (base, fb) = FakeBroker::start(&fake).await;
         let broker_token = token_file("broker", "broker-token-1");
         let api_token = token_file("api", "api-token-1");
         Self {
@@ -251,21 +70,11 @@ impl World {
     }
 
     fn answered_steps(&self) -> Vec<String> {
-        self.fb
-            .lock()
-            .answers
-            .iter()
-            .map(|(s, _)| s.clone())
-            .collect()
+        self.fb.answered_steps()
     }
 
     fn pending_steps(&self) -> Vec<String> {
-        self.fb
-            .lock()
-            .pending
-            .iter()
-            .map(|g| g["step"].as_str().unwrap().to_string())
-            .collect()
+        self.fb.pending_steps()
     }
 
     async fn pass(&self) -> PassReport {
@@ -284,13 +93,8 @@ fn live_spec() -> FakeAppSpec {
 }
 
 fn wait(app: &str, inputs: Value) -> Value {
-    json!({
-        "run": RUN,
-        "step": format!("live-{}", app.replace('/', "-")),
-        "gate": "wait-live",
-        "attempt": format!("attempt-{app}"),
-        "inputs": inputs,
-    })
+    let step = format!("live-{}", app.replace('/', "-"));
+    pending_gate(RUN, &step, &step, &format!("attempt-{app}"), inputs)
 }
 
 fn key(app: &str) -> String {
@@ -369,11 +173,7 @@ async fn a_pass_reads_at_most_its_bound_of_applications_at_once() {
 }
 
 fn proxied_paths(w: &World) -> Vec<String> {
-    w.fb.lock()
-        .proxied
-        .iter()
-        .map(|s| s.path_and_query.clone())
-        .collect()
+    w.fb.proxied_paths()
 }
 
 #[tokio::test]

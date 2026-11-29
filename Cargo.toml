@@ -10,8 +10,9 @@ license.workspace = true
 #
 # It deliberately depends on NO `scarab-*` crate outside `[dev-dependencies]`.
 # Everything it knows about Scarab is the broker's HTTP contract, spelled out
-# again here in its own types — so a broker change that breaks the contract
-# breaks this crate's contract test, not a hidden shared type.
+# again here in its own types. The routes it calls are listed in
+# tests/fixtures/broker_routes.json, which core keeps a copy of and checks its
+# broker serves; tests/broker_routes.rs checks the plugin calls nothing else.
 #
 # `manifest.json` is what an org admin installs it with (fetched from this
 # repository at a commit, like any plugin's manifest); it is the authority on
@@ -52,17 +53,12 @@ futures = { workspace = true }
 axum = { workspace = true, optional = true }
 
 [dev-dependencies]
-# The contract test (tests/contract.rs) runs this plugin against the REAL
-# broker router over Postgres, with the fake Argo CD in process. Test-only:
-# none of these is linked into the plugin binary.
-scarab-server = { path = "../scarab-server" }
-scarab-db-postgres = { workspace = true }
+# The tests run the plugin against a fake broker (tests/support/fake_broker.rs)
+# in front of the fake Argo CD, both in process: no database, no network. The
+# broker lives in core, so here it is an external. `scarab-plugin` is the one
+# core crate: the manifest types and the read-rule matcher core's broker uses,
+# so the fake applies `manifest.json` as core does. Test-only: none of these
+# is linked into the plugin binary.
 scarab-plugin = { workspace = true }
-scarab-testkit = { workspace = true }
-# wait_live.rs drives a real Run to its plugin gate.
-scarab-engine = { workspace = true }
-scarab-forge = { workspace = true }
-async-trait = { workspace = true }
 axum = { workspace = true }
-sqlx = { workspace = true }
 tower = { workspace = true, features = ["util"] }
