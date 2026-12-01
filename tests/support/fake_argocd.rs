@@ -7,7 +7,8 @@
 //! operation with hook results and retry counts, per-resource health) and
 //! its managed resources (target AND live states as JSON strings, hooks
 //! flagged). Every control write is a reconcile: `reconciledAt` and the
-//! `resourceVersion` move, and a `MODIFIED` (or `ADDED`) event is streamed.
+//! `resourceVersion` move (`generation` does not), and a `MODIFIED` (or
+//! `ADDED`) event is streamed.
 //!
 //! The watch stream behaves as Argo CD's `ApplicationService.Watch` does
 //! (argo-cd v2.13.0 `server/application/application.go`, read 2026-10-22):
@@ -505,6 +506,10 @@ fn render_application(namespace: &str, name: &str, spec: &FakeAppSpec, rv: u64) 
         "metadata": {
             "name": name,
             "namespace": namespace,
+            // Argo moves it only on a spec edit. The fake keeps it at 1, so
+            // every change a test makes reads as a status change, as a new
+            // revision from git, a sync or a health change does.
+            "generation": 1,
             "resourceVersion": rv.to_string(),
             "annotations": spec.annotations
         },
