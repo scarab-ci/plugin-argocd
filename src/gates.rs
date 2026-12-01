@@ -14,6 +14,12 @@
 //!   (a failed sync of the current revision, a rollout past its deadline);
 //! - nothing otherwise: the wait stays open, and its expiry ends it.
 //!
+//! A pass reads each wait's Application, and its managed resources only
+//! when the Application changed since the pass that last read them for that
+//! wait, or that read is [`PASSES_PER_MANAGED_READ`] passes old. A pass
+//! that skips the read reuses only a wait; it never passes or fails a wait
+//! on an earlier read.
+//!
 //! What it knows of Scarab is the gate API's HTTP contract, spelled out here
 //! in its own types. It calls that API at the broker's address, the one its
 //! network reaches, with its `scarab-api` token, which the kubelet rotates in
@@ -41,10 +47,22 @@ const PAGE_LIMIT: u32 = 100;
 /// (the Application, then its managed resources), so a pass holds at most
 /// this many of the broker's 16 in-flight permits per installation
 /// (`PROXY_CONCURRENCY_PER_INSTALLATION`), leaving the rest for the
-/// reachability check. A pass makes the same two requests per wait as
-/// before, so the broker's 600-per-minute budget per installation still
-/// caps it.
+/// reachability check. A pass makes at most two requests per wait, so the
+/// broker's 600-per-minute budget per installation still caps it.
 pub const GATE_READS_AT_ONCE: usize = 4;
+/// The most passes one read of a wait's managed resources answers while the
+/// wait's Application stays unchanged: the pass that read them and the
+/// next three, one minute at the default 15 s gate interval.
+///
+/// An unchanged Application has the same `metadata.resourceVersion`, so the
+/// managed resources it renders should be the same too, and `wait-live`
+/// reads only their target manifests, never their live state. But they come
+/// from a separate endpoint, read after the Application and not with it, so
+/// a read can catch them before Argo CD has stored the comparison the
+/// Application reports. The bound limits how long such a read keeps a wait
+/// open: without reuse it held the wait for one pass, with it for at most
+/// this many.
+pub const PASSES_PER_MANAGED_READ: u32 = 4;
 /// The longest body read from the gate API.
 const MAX_API_BODY_BYTES: usize = 8 * 1024 * 1024;
 
@@ -138,6 +156,21 @@ pub struct GateApi {
     /// The note last posted on each open wait (`<run>/<step>/<attempt>`), so
     /// a note is posted when the reason changes, not every pass.
     noted: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
+    /// Each open wait's last full read that left it waiting, by the same key.
+    /// In memory only: a restarted plugin reads every wait again.
+    last_read: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, LastRead>>>,
+}
+
+/// One wait's last full read (the Application and its managed resources)
+/// that left it waiting.
+#[derive(Debug, Clone)]
+struct LastRead {
+    /// The Application's `metadata.resourceVersion` at that read.
+    resource_version: String,
+    /// Why it waited.
+    why: String,
+    /// How many passes since have reused it.
+    reused: u32,
 }
 
 /// The most a gate note may hold (the server's bound).
@@ -161,6 +194,7 @@ impl GateApi {
             token_file,
             request_timeout,
             noted: Default::default(),
+            last_read: Default::default(),
         })
     }
 
@@ -221,10 +255,66 @@ impl GateApi {
         }
     }
 
-    /// Forget the notes of waits that are no longer open.
-    fn keep_notes_of(&self, gates: &[PendingGate]) {
+    /// Why `gate` still waits, from its last full read, when `application`
+    /// is the Application that read saw and the read has answered fewer than
+    /// [`PASSES_PER_MANAGED_READ`] passes; `None` when the pass must read
+    /// the managed resources and judge again.
+    ///
+    /// The key is `metadata.resourceVersion`, which the API server changes
+    /// on every write to the Application, its status included: a sync, a
+    /// new revision from git (a status change; `metadata.generation` moves
+    /// only on a spec edit), a health change, an operation's progress, a
+    /// condition, each reconcile's `reconciledAt`. The same version is the
+    /// same object, so [`assess`] would say the same; no list of the fields
+    /// it reads can fall behind it. An Application without a version is
+    /// never reused.
+    ///
+    /// Only a wait is reused. A pass or a fail always comes from a read made
+    /// in the same pass.
+    fn reuse_wait(&self, gate: &PendingGate, application: &Application) -> Option<String> {
+        let version = &application.metadata.resource_version;
+        if version.is_empty() {
+            return None;
+        }
+        let mut last_read = self.last_read.lock().unwrap_or_else(|p| p.into_inner());
+        let last = last_read.get_mut(&Self::wait_key(gate))?;
+        if last.resource_version != *version || last.reused + 1 >= PASSES_PER_MANAGED_READ {
+            return None;
+        }
+        last.reused += 1;
+        Some(last.why.clone())
+    }
+
+    /// Keep what a full read decided for `gate`: why it waits, or nothing
+    /// when it was answered.
+    fn remember_read(&self, gate: &PendingGate, application: &Application, verdict: &Judgement) {
+        let key = Self::wait_key(gate);
+        let mut last_read = self.last_read.lock().unwrap_or_else(|p| p.into_inner());
+        match verdict {
+            Judgement::Wait { why } => {
+                last_read.insert(
+                    key,
+                    LastRead {
+                        resource_version: application.metadata.resource_version.clone(),
+                        why: why.clone(),
+                        reused: 0,
+                    },
+                );
+            }
+            Judgement::Pass { .. } | Judgement::Fail { .. } => {
+                last_read.remove(&key);
+            }
+        }
+    }
+
+    /// Forget the notes and reads of waits that are no longer open.
+    fn forget_closed_waits(&self, gates: &[PendingGate]) {
         let open: std::collections::HashSet<String> = gates.iter().map(Self::wait_key).collect();
         self.noted
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|k, _| open.contains(k));
+        self.last_read
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .retain(|k, _| open.contains(k));
@@ -403,7 +493,7 @@ pub async fn resolve_pass(
         .collect()
         .await;
     outcomes.sort_by_key(|(i, _)| *i);
-    api.keep_notes_of(&gates);
+    api.forget_closed_waits(&gates);
     let mut report = PassReport::default();
     for (i, outcome) in outcomes {
         let gate = &gates[i];
@@ -422,7 +512,8 @@ pub async fn resolve_pass(
     Ok(report)
 }
 
-/// Read one wait's Application and answer it.
+/// Read one wait's Application, and its managed resources unless the last
+/// read of them still answers ([`GateApi::reuse_wait`]), and answer it.
 async fn resolve_one(broker: &Broker, api: &GateApi, gate: &PendingGate) -> Outcome {
     if gate.gate != WAIT_LIVE {
         return Outcome::Skipped;
@@ -444,16 +535,24 @@ async fn resolve_one(broker: &Broker, api: &GateApi, gate: &PendingGate) -> Outc
         .into_iter()
         .collect();
     let path = format!("/api/v1/applications/{}", encode_component(name));
-    let read = async {
-        let application: Application = broker.argocd_get(&path, &query).await?;
-        let managed: ManagedResources = broker
-            .argocd_get(&format!("{path}/managed-resources"), &query)
-            .await?;
-        Ok::<_, BrokerError>((application, managed))
-    };
-    let verdict = match read.await {
-        Ok((application, managed)) => judge(&application, &managed, image),
+    let application: Application = match broker.argocd_get(&path, &query).await {
+        Ok(a) => a,
         Err(e) => return Outcome::Error(format!("reading `{app}`: {e}")),
+    };
+    let verdict = match api.reuse_wait(gate, &application) {
+        Some(why) => Judgement::Wait { why },
+        None => {
+            let managed: ManagedResources = match broker
+                .argocd_get(&format!("{path}/managed-resources"), &query)
+                .await
+            {
+                Ok(m) => m,
+                Err(e) => return Outcome::Error(format!("reading `{app}`: {e}")),
+            };
+            let verdict = judge(&application, &managed, image);
+            api.remember_read(gate, &application, &verdict);
+            verdict
+        }
     };
     if let Err(e) = api.answer(gate, &verdict).await {
         return Outcome::Error(format!("answering: {e}"));
