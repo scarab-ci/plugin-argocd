@@ -4,7 +4,8 @@
 //! stdout (`RUST_LOG` filters, default `info`).
 //!
 //! SIGTERM (a kill switch scaling the Deployment to zero, an upgrade, a node
-//! drain) stops the loop and exits 0. The process keeps no state.
+//! drain) stops the loop and exits 0. The process keeps no state but what
+//! it remembers of the open waits in memory, which a restart reads again.
 
 use tokio::sync::watch;
 use tracing_subscriber::EnvFilter;
