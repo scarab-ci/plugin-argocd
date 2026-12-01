@@ -17,7 +17,9 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use scarab_plugin_argocd::broker::Broker;
-use scarab_plugin_argocd::gates::{resolve_pass, GateApi, PassReport, GATE_READS_AT_ONCE};
+use scarab_plugin_argocd::gates::{
+    resolve_pass, GateApi, PassReport, GATE_READS_AT_ONCE, PASSES_PER_MANAGED_READ,
+};
 use support::fake_argocd::{FakeAppSpec, FakeArgo};
 use support::fake_broker::{pending_gate, token_file, FakeBroker, Upstream, ARGO_TOKEN, ORG};
 
@@ -412,4 +414,118 @@ async fn an_app_that_names_no_application_fails_without_a_read() {
             "{body}"
         );
     }
+}
+
+/// How many times the pass read `app`'s Application, and its managed
+/// resources.
+fn reads_of(w: &World, app: &str) -> (usize, usize) {
+    let application = format!("/api/v1/applications/{app}");
+    let managed = format!("{application}/managed-resources");
+    let paths = proxied_paths(w);
+    (
+        paths.iter().filter(|p| **p == application).count(),
+        paths.iter().filter(|p| **p == managed).count(),
+    )
+}
+
+/// Synced and healthy, but its manifests render an older image: the wait
+/// stays open and its answer needs the managed resources.
+fn live_at_older_image() -> FakeAppSpec {
+    FakeAppSpec {
+        images: vec!["ghcr.io/acme/web:1.4.1".into()],
+        ..live_spec()
+    }
+}
+
+#[tokio::test]
+async fn an_unchanged_application_costs_no_managed_resources_read_on_the_next_pass() {
+    let w = World::new(Duration::from_secs(5)).await;
+    w.fake.put_app("argocd", "web", live_at_older_image());
+    w.waits(&["web"]);
+
+    let first = w.pass().await;
+    assert_eq!(first.waiting, [key("web")], "{first:?}");
+    assert_eq!(reads_of(&w, "web"), (1, 1));
+
+    let second = w.pass().await;
+    assert_eq!(second, first, "the same answer from the reused read");
+    assert_eq!(reads_of(&w, "web"), (2, 1), "the Application only");
+    assert_eq!(w.fb.lock().notes.len(), 1, "the note is posted once");
+
+    // The wait closes: what the plugin kept of it goes. A wait listed again
+    // is read in full.
+    w.fb.lock().pending.clear();
+    assert_eq!(w.pass().await, PassReport::default());
+    w.waits(&["web"]);
+    assert_eq!(w.pass().await, first);
+    assert_eq!(reads_of(&w, "web"), (3, 2));
+}
+
+#[tokio::test]
+async fn a_status_only_change_reads_the_managed_resources_again() {
+    // Argo moves `metadata.generation` only on a spec edit. A push to git
+    // changes the revision Argo targets, a status field, as health and
+    // sync are: the fake's changes leave the generation at 1, and each one
+    // must still be read in full.
+    let w = World::new(Duration::from_secs(5)).await;
+    w.fake.put_app("argocd", "web", live_at_older_image());
+    w.waits(&["web"]);
+    w.pass().await;
+    w.pass().await;
+    assert_eq!(reads_of(&w, "web"), (2, 1));
+
+    // Health only.
+    w.fake.put_app(
+        "argocd",
+        "web",
+        FakeAppSpec {
+            health: "Progressing".into(),
+            ..live_at_older_image()
+        },
+    );
+    let report = w.pass().await;
+    assert!(
+        report.waiting_why[&key("web")].starts_with("progressing"),
+        "{report:?}"
+    );
+    assert_eq!(reads_of(&w, "web"), (3, 2));
+
+    // A new revision from git that renders the image: released with it.
+    let pushed = "0b5d9e3a0b5d9e3a0b5d9e3a0b5d9e3a0b5d9e3a";
+    w.fake.put_app(
+        "argocd",
+        "web",
+        FakeAppSpec {
+            revision: pushed.into(),
+            ..live_spec()
+        },
+    );
+    assert_eq!(w.pass().await.released, [key("web")]);
+    assert_eq!(reads_of(&w, "web"), (4, 3));
+    let answers = w.fb.lock().answers.clone();
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(answers[0].1["outputs"]["revision"], pushed);
+}
+
+#[tokio::test]
+async fn a_reused_read_answers_as_a_fresh_one_and_only_for_its_bound_of_passes() {
+    let w = World::new(Duration::from_secs(5)).await;
+    w.fake.put_app("argocd", "web", live_at_older_image());
+    w.waits(&["web"]);
+    let fresh = w.pass().await;
+    assert!(
+        fresh.waiting_why[&key("web")].contains("ghcr.io/acme/web:1.4.1"),
+        "{fresh:?}"
+    );
+
+    // The pass that read the managed resources and the ones after it
+    // answer from one read, and then the next pass reads them again.
+    let passes = PASSES_PER_MANAGED_READ as usize;
+    for _ in 1..passes {
+        assert_eq!(w.pass().await, fresh);
+    }
+    assert_eq!(reads_of(&w, "web"), (passes, 1));
+    assert_eq!(w.pass().await, fresh);
+    assert_eq!(reads_of(&w, "web"), (passes + 1, 2));
+    assert!(w.answered_steps().is_empty());
 }
