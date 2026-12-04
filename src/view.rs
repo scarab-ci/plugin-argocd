@@ -5,9 +5,16 @@
 //! resources and its resource tree), so every state is a table test. The
 //! state follows the same rules as the gate: the panel says `live` exactly
 //! when [`crate::gates::judge`] would pass the wait ([`assess`] says live
-//! and the target manifests render the image), and a failed state is one
-//! [`assess`] calls failed, so the panel never says "live" while the gate
-//! waits, or the reverse.
+//! and the target manifests render the image), and shows a failed state
+//! exactly when `judge` would fail it, so the panel never says "live" or
+//! "failed" while the gate waits, or the reverse. A Degraded Application
+//! Argo CD has not given up on is still in progress: the gate waits, and
+//! so does the panel.
+//!
+//! Every list and message is bounded ([`MAX_PODS`], [`MAX_CONTAINERS`],
+//! [`MAX_IMAGES`], [`MAX_CHANGES`], [`HISTORY`]; messages are cut to one
+//! line of at most 512 characters), so a view stays small whatever Argo CD
+//! returns.
 //!
 //! The four stops of the tracker:
 //!
@@ -26,7 +33,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::Serialize;
 
 use crate::argo::{Application, ApplicationTree, ManagedResources, ResourceNode};
-use crate::assess::{assess, sync_gave_up, Status};
+use crate::assess::{assess, clean_label, sync_gave_up, Status};
 use crate::version::{image_repository, normalize_image, target_images, workloads, Workload};
 
 /// The most Pods a view lists one by one; the counts cover all of them.
@@ -35,6 +42,11 @@ pub const MAX_PODS: usize = 300;
 pub const MAX_CHANGES: usize = 20;
 /// The most past syncs a view carries.
 pub const HISTORY: usize = 5;
+/// The most containers the table lists.
+pub const MAX_CONTAINERS: usize = 30;
+/// The most images each image list holds (`rendered_instead`,
+/// `other_images`, a container's live images).
+pub const MAX_IMAGES: usize = 10;
 
 /// Where the wait is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -51,7 +63,8 @@ pub enum Phase {
     Live,
     /// Argo gave up on the sync of the current revision.
     SyncFailed,
-    /// The Application is Degraded.
+    /// Argo gave up on the rollout of the image: Degraded past its progress
+    /// deadline, or a Degraded Argo Rollout.
     Degraded,
 }
 
@@ -97,7 +110,7 @@ pub struct View {
     /// A workload's live pod template names the image.
     pub applied: bool,
     /// What the target manifests render from the image's repository
-    /// instead, while they do not render it.
+    /// instead, while they do not render it; at most [`MAX_IMAGES`].
     pub rendered_instead: Vec<String>,
     pub pods: PodCounts,
     /// The Pods of the workloads that run the image's repository, at most
@@ -142,7 +155,8 @@ pub struct PodCounts {
     pub failing: u64,
     /// Pods of those workloads on another image.
     pub other: u64,
-    /// The images those other Pods run, from the image's repository.
+    /// The images those other Pods run, from the image's repository; at
+    /// most [`MAX_IMAGES`].
     pub other_images: Vec<String>,
 }
 
@@ -218,18 +232,25 @@ fn pod_state(node: &ResourceNode) -> PodState {
 }
 
 fn pod_reason(node: &ResourceNode) -> Option<String> {
-    let message = node
+    let health = node
         .health
         .as_ref()
         .and_then(|h| h.message.clone())
         .filter(|m| !m.trim().is_empty());
-    message.or_else(|| {
-        node.info
-            .iter()
-            .find(|i| i.name == "Status Reason")
-            .map(|i| i.value.clone())
-            .filter(|v| !v.trim().is_empty() && v != "Running" && v != "Completed")
-    })
+    health
+        .or_else(|| {
+            node.info
+                .iter()
+                .find(|i| i.name == "Status Reason")
+                .map(|i| i.value.clone())
+                .filter(|v| !v.trim().is_empty() && v != "Running" && v != "Completed")
+        })
+        .map(|m| clean_label(&m))
+}
+
+/// A message from Argo CD, as one line of at most 512 characters.
+fn message(m: Option<&str>) -> Option<String> {
+    m.map(clean_label)
 }
 
 /// The Pods of each workload, found by walking each Pod's owners up the
@@ -315,18 +336,19 @@ pub fn build_view(
         .flat_map(|w| &w.containers)
         .any(|c| c.live.as_deref().is_some_and(|l| same_image(l, image)));
 
+    // As `judge`: a failed sync fails the wait whatever the manifests
+    // render; a rollout given up on only when they render the image.
     let phase = match a.status {
         Status::Live if rendered => Phase::Live,
         Status::Failed if sync_gave_up(app) => Phase::SyncFailed,
-        Status::Failed => Phase::Degraded,
+        Status::Failed if rendered => Phase::Degraded,
         _ if !rendered => Phase::Waiting,
-        _ if app.status.health.status == "Degraded" => Phase::Degraded,
         _ if !applied => Phase::Syncing,
         _ => Phase::Progressing,
     };
     let first = if rendered {
         Stop::Done
-    } else if matches!(phase, Phase::SyncFailed | Phase::Degraded) {
+    } else if phase == Phase::SyncFailed {
         Stop::Todo
     } else {
         Stop::Current
@@ -383,7 +405,9 @@ pub fn build_view(
                     (false, _) => {
                         counts.other += 1;
                         if let Some(img) = pod_image(pod, &repository) {
-                            if !counts.other_images.iter().any(|o| o == img) {
+                            if counts.other_images.len() < MAX_IMAGES
+                                && !counts.other_images.iter().any(|o| o == img)
+                            {
                                 counts.other_images.push(img.to_string());
                             }
                         }
@@ -402,6 +426,9 @@ pub fn build_view(
             }
         }
         for c in w.containers.iter().filter(|c| !c.init) {
+            if containers.len() >= MAX_CONTAINERS {
+                break;
+            }
             let Some(any) = c.target.as_deref().or(c.live.as_deref()) else {
                 continue;
             };
@@ -431,6 +458,7 @@ pub fn build_view(
                     std::cmp::Reverse(l.ready + l.starting + l.failing),
                 )
             });
+            live.truncate(MAX_IMAGES);
             containers.push(ContainerView {
                 workload: workload_label(w),
                 name: c.name.clone(),
@@ -467,6 +495,7 @@ pub fn build_view(
         rendered_set
             .iter()
             .filter(|i| image_repository(i) == repository)
+            .take(MAX_IMAGES)
             .cloned()
             .collect()
     };
@@ -474,7 +503,10 @@ pub fn build_view(
     let failure = match phase {
         Phase::SyncFailed => {
             let op = app.status.operation_state.as_ref();
-            let mut lines: Vec<String> = op.and_then(|o| o.message.clone()).into_iter().collect();
+            let mut lines: Vec<String> = op
+                .and_then(|o| message(o.message.as_deref()))
+                .into_iter()
+                .collect();
             let failed_hook = op
                 .and_then(|o| o.sync_result.as_ref())
                 .into_iter()
@@ -492,7 +524,7 @@ pub fn build_view(
                 if let Some(m) = r.message.as_deref().filter(|m| !m.trim().is_empty()) {
                     line.push_str(&format!(": {m}"));
                 }
-                lines.push(line);
+                lines.push(clean_label(&line));
             }
             Some(Failure {
                 title: "Sync failed".into(),
@@ -518,7 +550,7 @@ pub fn build_view(
 
     let operation = app.status.operation_state.as_ref().map(|op| OperationView {
         phase: op.phase.clone(),
-        message: op.message.clone(),
+        message: message(op.message.as_deref()),
         started_at: op.started_at.clone(),
         finished_at: op.finished_at.clone(),
         running_hook: op
@@ -533,7 +565,7 @@ pub fn build_view(
                 hook_type: r.hook_type.clone().unwrap_or_default(),
                 kind: r.kind.clone(),
                 name: r.name.clone(),
-                message: r.message.clone(),
+                message: message(r.message.as_deref()),
             }),
     });
 

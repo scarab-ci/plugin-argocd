@@ -532,3 +532,21 @@ async fn a_reused_read_answers_as_a_fresh_one_and_only_for_its_bound_of_passes()
     assert_eq!(reads_of(&w, "web"), (passes + 1, 2));
     assert!(w.answered_steps().is_empty());
 }
+
+#[tokio::test]
+async fn a_fail_reason_is_cut_to_the_gate_apis_bound() {
+    // Not an Application name (three parts), and long: the reason quotes it.
+    let long = format!("a/{}/ü", "é".repeat(3000));
+    let w = World::new(Duration::from_secs(5)).await;
+    w.fb.lock().pending = vec![wait("long", json!({ "app": long, "image": IMAGE }))];
+    let report = w.pass().await;
+    assert_eq!(report.failed.len(), 1, "{report:?}");
+    let answers = w.fb.lock().answers.clone();
+    let reason = answers[0].1["reason"].as_str().unwrap().to_string();
+    assert!(reason.len() <= 1024, "{} bytes", reason.len());
+    assert!(
+        reason.len() > 1000,
+        "cut, not dropped: {} bytes",
+        reason.len()
+    );
+}
