@@ -549,7 +549,7 @@ async fn a_missing_or_bad_context_is_400_and_a_wait_without_inputs_is_404() {
 }
 
 #[tokio::test]
-async fn the_page_is_three_static_files_with_no_inline_script_or_outside_url() {
+async fn the_page_is_static_files_and_fonts_with_no_inline_script_or_outside_url() {
     let w = World::new().await;
     for (path, kind) in [
         ("/ui/step.html", "text/html"),
