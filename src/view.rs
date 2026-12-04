@@ -61,10 +61,12 @@ pub enum Phase {
     Progressing,
     /// Synced, healthy and rendering the image: the gate passes.
     Live,
-    /// Argo gave up on the sync of the current revision.
+    /// Argo gave up on the sync of the current revision, and the target
+    /// manifests render the image.
     SyncFailed,
     /// Argo gave up on the rollout of the image: Degraded past its progress
-    /// deadline, or a Degraded Argo Rollout.
+    /// deadline, or a Degraded Argo Rollout, while the target manifests
+    /// render the image.
     Degraded,
 }
 
@@ -336,32 +338,27 @@ pub fn build_view(
         .flat_map(|w| &w.containers)
         .any(|c| c.live.as_deref().is_some_and(|l| same_image(l, image)));
 
-    // As `judge`: a failed sync fails the wait whatever the manifests
-    // render; a rollout given up on only when they render the image.
+    // As `judge`: a give-up (a failed sync or a rollout past its deadline)
+    // fails the wait only when the target manifests render the image. One
+    // while they render another image is another revision's: the panel
+    // waits, as the gate does, and its label says what Argo CD reports.
     let phase = match a.status {
         Status::Live if rendered => Phase::Live,
-        Status::Failed if sync_gave_up(app) => Phase::SyncFailed,
+        Status::Failed if rendered && sync_gave_up(app) => Phase::SyncFailed,
         Status::Failed if rendered => Phase::Degraded,
         _ if !rendered => Phase::Waiting,
         _ if !applied => Phase::Syncing,
         _ => Phase::Progressing,
     };
-    let first = if rendered {
-        Stop::Done
-    } else if phase == Phase::SyncFailed {
-        Stop::Todo
-    } else {
-        Stop::Current
-    };
     use Stop::*;
     let stops = match phase {
-        Phase::Waiting => [first, Todo, Todo, Todo],
+        Phase::Waiting => [Current, Todo, Todo, Todo],
         Phase::Syncing => [Done, Current, Todo, Todo],
         Phase::Progressing => [Done, Done, Current, Todo],
         Phase::Live => [Done, Done, Done, Done],
-        Phase::SyncFailed => [first, Failed, Todo, Todo],
-        Phase::Degraded if applied => [first, Done, Failed, Todo],
-        Phase::Degraded => [first, Failed, Todo, Todo],
+        Phase::SyncFailed => [Done, Failed, Todo, Todo],
+        Phase::Degraded if applied => [Done, Done, Failed, Todo],
+        Phase::Degraded => [Done, Failed, Todo, Todo],
     };
 
     // The workloads the panel is about: those with a container from the
