@@ -77,8 +77,8 @@ not Argo CD's state now:
 - passed or failed by the plugin: the view it read when it answered the
   gate;
 - expired, rejected or cancelled: the last view read while the gate was
-  open. That is the panel's last read, or, when nobody had the panel open,
-  the plugin's own last read of the gate, which has no Pods.
+  open. That is the newer of the panel's last read and the plugin's own
+  last read of the gate, which has no Pods.
 
 Each view belongs to one wait: the Run, the gate step and the attempt. When
 the panel cannot reach the plugin or Argo CD, it says so over the last view
