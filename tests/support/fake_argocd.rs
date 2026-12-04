@@ -1,5 +1,6 @@
 //! A fake Argo CD API server: just enough of Argo's REST API for the
-//! reporter — list, get, managed resources and the NDJSON watch stream —
+//! reporter — list, get, managed resources, the resource tree and the
+//! NDJSON watch stream —
 //! plus a control API (`/_fake/…`) a test drives.
 //!
 //! A control call describes an Application compactly ([`FakeAppSpec`]) and
@@ -70,6 +71,33 @@ pub struct FakeAppSpec {
     /// Hook Jobs in git (excluded from the version).
     pub hooks: Vec<FakeHook>,
     pub operation: Option<FakeOperation>,
+    /// The Deployment's Pods in the resource tree; default = `replicas`
+    /// Pods on the live images, Healthy.
+    pub pods: Option<Vec<FakePod>>,
+    /// `status.history`: `(revision, deployStartedAt, deployedAt)`.
+    pub history: Vec<(String, String, String)>,
+}
+
+/// One Pod of the Application's Deployment, as the resource tree lists it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FakePod {
+    /// Its containers' images; Pods with the same images share a
+    /// ReplicaSet.
+    pub images: Vec<String>,
+    /// Argo's Pod health: `Healthy`, `Progressing` or `Degraded`.
+    pub health: String,
+    pub message: Option<String>,
+}
+
+impl Default for FakePod {
+    fn default() -> Self {
+        Self {
+            images: Vec::new(),
+            health: "Healthy".into(),
+            message: None,
+        }
+    }
 }
 
 impl Default for FakeAppSpec {
@@ -90,6 +118,8 @@ impl Default for FakeAppSpec {
             annotations: BTreeMap::new(),
             hooks: Vec::new(),
             operation: None,
+            pods: None,
+            history: Vec::new(),
         }
     }
 }
@@ -170,6 +200,7 @@ struct Stored {
     spec: FakeAppSpec,
     application: Value,
     managed: Value,
+    tree: Value,
 }
 
 /// A change a test schedules for a precise moment: `(namespace, name, spec)`.
@@ -226,6 +257,7 @@ impl FakeArgo {
         let rv = inner.resource_version;
         let application = render_application(namespace, name, &spec, rv);
         let managed = render_managed_resources(name, &spec);
+        let tree = render_resource_tree(name, &spec);
         let key = (namespace.to_string(), name.to_string());
         let kind = if inner.apps.contains_key(&key) {
             "MODIFIED"
@@ -239,6 +271,7 @@ impl FakeArgo {
                 spec,
                 application,
                 managed,
+                tree,
             },
         );
         let _ = self.events.send((rv, line));
@@ -408,6 +441,55 @@ fn render_managed_resources(name: &str, spec: &FakeAppSpec) -> Value {
     json!({ "items": items })
 }
 
+/// The resource tree: the Deployment, a ReplicaSet per distinct set of Pod
+/// images, and the Pods, each pointing at its owner by uid.
+fn render_resource_tree(name: &str, spec: &FakeAppSpec) -> Value {
+    let live_images = spec.live_images.as_ref().unwrap_or(&spec.images);
+    let pods = spec.pods.clone().unwrap_or_else(|| {
+        (0..spec.replicas)
+            .map(|_| FakePod {
+                images: live_images.clone(),
+                ..Default::default()
+            })
+            .collect()
+    });
+    let deployment_uid = format!("{name}-deployment");
+    let mut nodes = vec![json!({
+        "group": "apps", "version": "v1", "kind": "Deployment", "namespace": name, "name": name,
+        "uid": deployment_uid, "health": { "status": spec.health }
+    })];
+    let mut sets: Vec<Vec<String>> = Vec::new();
+    for (i, pod) in pods.iter().enumerate() {
+        let set = match sets.iter().position(|s| *s == pod.images) {
+            Some(n) => n,
+            None => {
+                sets.push(pod.images.clone());
+                let n = sets.len() - 1;
+                nodes.push(json!({
+                    "group": "apps", "version": "v1", "kind": "ReplicaSet", "namespace": name,
+                    "name": format!("{name}-rs{n}"), "uid": format!("{name}-rs{n}"),
+                    "parentRefs": [{ "group": "apps", "kind": "Deployment", "namespace": name, "name": name, "uid": deployment_uid }],
+                    "health": { "status": "Healthy" }
+                }));
+                n
+            }
+        };
+        let mut health = json!({ "status": pod.health });
+        if let Some(m) = &pod.message {
+            health["message"] = json!(m);
+        }
+        nodes.push(json!({
+            "group": "", "version": "v1", "kind": "Pod", "namespace": name,
+            "name": format!("{name}-rs{set}-pod{i}"), "uid": format!("{name}-pod{i}"),
+            "parentRefs": [{ "group": "apps", "kind": "ReplicaSet", "namespace": name, "name": format!("{name}-rs{set}"), "uid": format!("{name}-rs{set}") }],
+            "images": pod.images,
+            "health": health,
+            "info": [{ "name": "Containers", "value": "1/1" }]
+        }));
+    }
+    json!({ "nodes": nodes, "orphanedNodes": null })
+}
+
 fn render_application(namespace: &str, name: &str, spec: &FakeAppSpec, rv: u64) -> Value {
     let mut sync_policy = json!({ "retry": { "limit": spec.retry_limit } });
     if spec.automated {
@@ -443,6 +525,16 @@ fn render_application(namespace: &str, name: &str, spec: &FakeAppSpec, rv: u64) 
         }],
         "summary": { "images": live_images }
     });
+    if !spec.history.is_empty() {
+        status["history"] = spec
+            .history
+            .iter()
+            .enumerate()
+            .map(|(i, (revision, started, deployed))| {
+                json!({ "id": i, "revision": revision, "deployStartedAt": started, "deployedAt": deployed })
+            })
+            .collect();
+    }
     if let Some(op) = &spec.operation {
         let finished = !matches!(op.phase.as_str(), "Running" | "Terminating");
         let revision = op.revision.clone().unwrap_or_else(|| spec.revision.clone());
@@ -538,6 +630,10 @@ pub fn router(fake: FakeArgo) -> Router {
             "/api/v1/applications/{name}/managed-resources",
             get(managed_resources),
         )
+        .route(
+            "/api/v1/applications/{name}/resource-tree",
+            get(resource_tree),
+        )
         .route("/api/v1/stream/applications", get(stream_applications))
         .route_layer(axum::middleware::from_fn_with_state(
             fake.clone(),
@@ -631,6 +727,21 @@ fn lookup(fake: &FakeArgo, name: &str, q: &AppQuery) -> Option<(Value, Value)> {
         .apps
         .get(&(ns, name.to_string()))
         .map(|s| (s.application.clone(), s.managed.clone()))
+}
+
+async fn resource_tree(
+    State(fake): State<FakeArgo>,
+    Path(name): Path<String>,
+    Query(q): Query<AppQuery>,
+) -> Response {
+    let ns = q
+        .app_namespace
+        .clone()
+        .unwrap_or_else(|| DEFAULT_APP_NAMESPACE.to_string());
+    match fake.lock().apps.get(&(ns, name.clone())) {
+        Some(s) => Json(s.tree.clone()).into_response(),
+        None => not_found(&format!("application {name}")),
+    }
 }
 
 async fn get_application(
