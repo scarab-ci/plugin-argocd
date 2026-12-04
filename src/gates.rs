@@ -46,7 +46,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::argo::{application_ref, Application, ApplicationTree, ManagedResources};
-use crate::assess::{assess, Status};
+use crate::assess::{assess, clip, Status};
 use crate::broker::{encode_component, Broker, BrokerError};
 use crate::snapshot::{now_ms, Snapshot, Snapshots, WaitId};
 use crate::version::{normalize_image, target_images};
@@ -216,16 +216,6 @@ struct LastRead {
 pub const GATE_NOTE_MAX_BYTES: usize = 1024;
 /// The longest fail reason the gate API accepts.
 pub const GATE_REASON_MAX_BYTES: usize = 1024;
-
-/// `text` trimmed and cut to at most `max` bytes, on a char boundary.
-fn clip(text: &str, max: usize) -> String {
-    let text = text.trim();
-    let mut end = text.len().min(max);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_string()
-}
 
 impl GateApi {
     pub fn new(

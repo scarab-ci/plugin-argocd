@@ -97,6 +97,16 @@ pub fn clean_label(raw: &str) -> String {
     out
 }
 
+/// `text` trimmed and cut to at most `max` bytes, on a char boundary.
+pub fn clip(text: &str, max: usize) -> String {
+    let text = text.trim();
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
+
 /// A status and the label that explains it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Assessment {
