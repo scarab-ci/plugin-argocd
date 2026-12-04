@@ -68,7 +68,7 @@
   ],
   "gates": {
     "wait-live": {
-      "description": "Pass when Argo CD reports the Application synced, healthy and serving the given image; fail when Argo CD has given up on its sync.",
+      "description": "Pass when Argo CD reports the Application synced, healthy and serving the given image; fail when Argo CD has given up on a sync or rollout that renders that image.",
       "interface": {
         "inputs": [
           {

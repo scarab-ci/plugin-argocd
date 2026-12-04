@@ -35,6 +35,7 @@
   var data = null; // the last answer that carried a view
   var problem = null; // why the last read gave no fresh view
   var notReached = false; // the gate's wait is not reached yet
+  var inputsOmitted = false; // Scarab left the gate's inputs out for size
   var waitingForAccess = false; // a 401: wait for the next context
   var refusedAt = 0; // when scarab:token-refused was last posted
   var resolvedTries = 0; // reads of a resolved gate that had no view kept at resolution
@@ -284,10 +285,13 @@
       }
       waitingForAccess = false;
       if (res.status === 404) {
-        notReached = true;
-        problem = null;
-        data = null;
-        return null;
+        return res.json().then(function (b) { return b && b.error; }, function () { return null; }).then(function (error) {
+          if (mine !== seq) return;
+          notReached = true;
+          inputsOmitted = error === "inputs_omitted";
+          problem = null;
+          data = null;
+        });
       }
       if (!res.ok) {
         problem = { kind: "plugin_unreachable", status: res.status };
@@ -571,7 +575,9 @@
     if (notReached && !data) {
       // No wait to show: why depends on where the gate is.
       var state = gateState(ctx);
-      out.push(h("p", { class: "quiet" }, state === "skipped" ? "This gate was skipped."
+      out.push(h("p", { class: "quiet" }, inputsOmitted
+        ? "Scarab left this gate's inputs out because they are too large, so the panel cannot read the rollout."
+        : state === "skipped" ? "This gate was skipped."
         : state === "cancelled" ? "The Run was cancelled before this gate waited."
         : "This gate has not started waiting yet. The panel shows the rollout once it does."));
     } else if (!data) {

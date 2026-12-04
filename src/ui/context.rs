@@ -42,6 +42,9 @@ pub struct GateContext {
     pub resolved_at: Option<i64>,
     #[serde(default)]
     pub inputs: Option<Value>,
+    /// Core left `inputs` out because the context would have been too long.
+    #[serde(default)]
+    pub inputs_omitted: bool,
 }
 
 /// The one wait a request is about: its Run, gate step and attempt, the
