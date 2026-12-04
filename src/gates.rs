@@ -11,10 +11,11 @@
 //!   manifests render `image` ([`target_images`]): the same checks as the
 //!   documented wait Step (ADR-0074 §5);
 //! - **fail**, with Argo's reason (at most 1024 bytes, the gate API's
-//!   bound), when [`assess`] says Argo has given up: a failed sync of the
-//!   current revision, or a rollout past its deadline while the target
-//!   manifests render `image` (a rollout of another revision is not this
-//!   wait's);
+//!   bound), when [`assess`] says Argo has given up (a failed sync of the
+//!   current revision, or a rollout past its deadline) while the target
+//!   manifests render `image`. A give-up while they render another image is
+//!   a sync or rollout of another revision, not this wait's: the wait goes
+//!   on, and its note names what Argo CD reports;
 //! - nothing otherwise: the wait stays open, and its expiry ends it.
 //!
 //! A pass reads each wait's Application, and its managed resources only
@@ -45,7 +46,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::argo::{application_ref, Application, ApplicationTree, ManagedResources};
-use crate::assess::{assess, sync_gave_up, Status};
+use crate::assess::{assess, Status};
 use crate::broker::{encode_component, Broker, BrokerError};
 use crate::snapshot::{now_ms, Snapshot, Snapshots, WaitId};
 use crate::version::{normalize_image, target_images};
@@ -118,17 +119,19 @@ pub enum Judgement {
 /// `wait-live` on one Application: live AND serving `image`, failed, or not
 /// yet. A pure function of what Argo said, so every rule is a table test.
 ///
-/// A rollout Argo gave up on (a Degraded health give-up) fails the wait only
-/// when the target manifests render `image`: otherwise it is the rollout of
-/// another revision, and the wait goes on. A failed sync fails it either
-/// way: it is the sync of the revision the Application targets now.
+/// A give-up (a failed sync of the revision the Application targets, or a
+/// rollout past its deadline) fails the wait only when the target manifests
+/// render `image`. Otherwise it belongs to another revision: Argo CD has not
+/// picked up the commit that names `image` yet, and an earlier commit's
+/// failed sync is still the current one. The wait goes on, and says what
+/// Argo CD reports.
 pub fn judge(app: &Application, managed: &ManagedResources, image: &str) -> Judgement {
     let a = assess(app);
     let images = target_images(managed);
     let wanted = normalize_image(image);
     let rendered = images.iter().any(|i| normalize_image(i) == wanted);
     match a.status {
-        Status::Failed if rendered || sync_gave_up(app) => Judgement::Fail { reason: a.label },
+        Status::Failed if rendered => Judgement::Fail { reason: a.label },
         Status::Failed => Judgement::Wait {
             why: format!(
                 "{}; Argo CD reports {}",

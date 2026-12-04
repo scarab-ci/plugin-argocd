@@ -345,9 +345,14 @@
           ? "It still renders " + list(v.rendered_instead.map(tagOf)) + " from " + short(v.revision) + "."
           : "Its manifests do not name " + v.image + " yet.";
         var checked = before(v.reconciled_at, clock);
+        // A sync Argo CD gave up on, of a revision that does not render the
+        // image: not this gate's, so the gate waits; say so.
+        var gaveUp = op.phase === "Failed" || op.phase === "Error"
+          ? " Argo CD reports " + v.label + " at " + short(v.revision) + ". That revision does not render your image, so the gate keeps waiting."
+          : "";
         lines = ["Argo CD has not picked up your commit yet.",
           instead + " By default Argo CD checks the gitops repository every 3 min unless a webhook tells it sooner" +
-          (checked == null ? "." : "; the last check was " + checked + ".")];
+          (checked == null ? "." : "; the last check was " + checked + ".") + gaveUp];
         break;
       }
       case "syncing": {
