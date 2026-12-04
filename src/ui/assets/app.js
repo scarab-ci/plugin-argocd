@@ -6,12 +6,15 @@
 //
 //   frame → page  {type:"scarab:ready", v:1}
 //                 {type:"scarab:resize", v:1, height}
-//                 {type:"scarab:open-link", v:1, url}
+//                 {type:"scarab:open-link", v:1, link, path}
 //                 {type:"scarab:token-refused", v:1}
 //   page → frame  {type:"scarab:context", v:1, context}
 //
-// The context carries the theme tokens, the step's gate state and a token
-// for this frame's data route. Data comes from `api/status` (relative to the
+// The context carries the theme tokens, the step's gate state, a token
+// for this frame's data route and `links`, the names of the link slots an
+// org admin has bound. When `dashboard` is among them the panel shows
+// "Open in Argo CD", which asks the Run page to open the Application's
+// path under the address the admin set; the panel never sees that address. Data comes from `api/status` (relative to the
 // page), with that token as `Authorization: Bearer`. While the gate is open
 // the panel reads it every 5 s; once the gate's state is anything else, it
 // reads the view the plugin kept. When the plugin has kept none yet (it keeps
@@ -322,12 +325,29 @@
 
   // ------------------------------------------------------------ the view
 
+  var DASHBOARD = "dashboard"; // the manifest's link slot for Argo CD's web UI
+
+  // Is the link slot `name` bound? The context lists the bound slots.
+  function hasLink(name) {
+    return !!ctx && Array.isArray(ctx.links) && ctx.links.indexOf(name) !== -1;
+  }
+
+  // The Application's page in Argo CD's web UI, as a path under the
+  // dashboard link: /applications/<namespace>/<name>, or
+  // /applications/<name> when the view names no namespace.
+  function appPath(v) {
+    if (!v || typeof v.app_name !== "string" || !v.app_name) return null;
+    var ns = typeof v.app_namespace === "string" ? v.app_namespace : "";
+    return "/applications/" + (ns ? encodeURIComponent(ns) + "/" : "") + encodeURIComponent(v.app_name);
+  }
+
   var STOPS = ["Argo renders your image", "Applied to the cluster", "Pods on your image", "Live"];
 
   function head(body) {
     var v = body.view, old = v.phase === "waiting";
-    var link = body.argocd_url
-      ? h("button", { class: "link", type: "button", "data-url": body.argocd_url }, "Open in Argo CD ↗")
+    var path = appPath(v);
+    var link = path && hasLink(DASHBOARD)
+      ? h("button", { class: "link", type: "button", "data-path": path }, "Open in Argo CD ↗")
       : null;
     return h("div", { class: "fh" },
       h("div", { class: "l" }, h("span", { class: "lb" }, "Argo CD"), h("span", { class: "m" }, words(body.app))),
@@ -596,8 +616,8 @@
   }
 
   root.addEventListener("click", function (e) {
-    var b = e.target.closest ? e.target.closest("button[data-url]") : null;
-    if (b) post({ type: "scarab:open-link", url: b.getAttribute("data-url") });
+    var b = e.target.closest ? e.target.closest("button[data-path]") : null;
+    if (b) post({ type: "scarab:open-link", link: DASHBOARD, path: b.getAttribute("data-path") });
   });
 
   post({ type: "scarab:ready" });

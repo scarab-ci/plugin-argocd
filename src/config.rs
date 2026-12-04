@@ -8,8 +8,9 @@
 //! manifest declares UI pages gets `SCARAB_ENDPOINT_PORT`: with it, the
 //! plugin serves its step panel ([`crate::ui`]).
 //!
-//! One variable is the admin's: `ARGOCD_UI_URL` (a manifest config key),
-//! the address people open Argo CD at, for the panel's "Open in Argo CD".
+//! The manifest declares no config keys. The address of Argo CD's web UI,
+//! for the panel's "Open in Argo CD", is the `dashboard` link an org admin
+//! binds in Scarab; the plugin never sees it.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -38,8 +39,6 @@ pub struct Config {
     pub request_timeout: Duration,
     /// The port to serve the step panel on, when core set one.
     pub endpoint_port: Option<u16>,
-    /// Argo CD's web address, without a trailing `/`, for links.
-    pub argocd_ui_url: Option<String>,
     /// Where the panel's snapshots are written, when the installation has
     /// storage.
     pub data_dir: Option<PathBuf>,
@@ -56,7 +55,6 @@ impl Config {
             gate_interval: Duration::from_secs(15),
             request_timeout: Duration::from_secs(30),
             endpoint_port: None,
-            argocd_ui_url: None,
             data_dir: None,
         }
     }
@@ -94,16 +92,6 @@ impl Config {
             ),
             None => None,
         };
-        // A link only: a bad value drops the link and nothing else.
-        cfg.argocd_ui_url = set("ARGOCD_UI_URL").and_then(|u| {
-            let lower = u.to_ascii_lowercase();
-            let ok = (lower.starts_with("https://") || lower.starts_with("http://"))
-                && !u.chars().any(|c| c.is_whitespace() || c.is_control());
-            if !ok {
-                tracing::warn!(value = %u, "argocd: ARGOCD_UI_URL is not an http(s) URL; no links");
-            }
-            ok.then(|| u.trim_end_matches('/').to_string())
-        });
         Ok(cfg)
     }
 }
@@ -140,24 +128,13 @@ mod tests {
             cfg.api_token_file,
             Some(PathBuf::from("/var/run/secrets/scarab/broker/api-token"))
         );
-        assert_eq!((cfg.endpoint_port, cfg.argocd_ui_url), (None, None));
+        assert_eq!(cfg.endpoint_port, None);
         let cfg = Config::from_lookup(env(&[
             ("SCARAB_BROKER_URL", "http://10.0.0.1:8090"),
             ("SCARAB_ENDPOINT_PORT", "8080"),
-            ("ARGOCD_UI_URL", "https://argocd.example.com/"),
         ]))
         .unwrap();
         assert_eq!(cfg.endpoint_port, Some(8080));
-        assert_eq!(
-            cfg.argocd_ui_url.as_deref(),
-            Some("https://argocd.example.com")
-        );
-        let bad_link = Config::from_lookup(env(&[
-            ("SCARAB_BROKER_URL", "http://10.0.0.1:8090"),
-            ("ARGOCD_UI_URL", "javascript:alert(1)"),
-        ]))
-        .unwrap();
-        assert_eq!(bad_link.argocd_ui_url, None);
         assert!(Config::from_lookup(env(&[
             ("SCARAB_BROKER_URL", "http://10.0.0.1:8090"),
             ("SCARAB_ENDPOINT_PORT", "eighty"),

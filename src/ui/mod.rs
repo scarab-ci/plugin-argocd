@@ -79,7 +79,6 @@ pub const FONTS: [(&str, &[u8]); 3] = [
 pub struct UiState {
     broker: Broker,
     snapshots: Snapshots,
-    argocd_ui_url: Option<String>,
     /// How long one read answers every viewer ([`VIEW_CACHE`]).
     cache_for: Duration,
     cache: Arc<Mutex<ReadCache>>,
@@ -96,11 +95,10 @@ enum Read {
 }
 
 impl UiState {
-    pub fn new(broker: Broker, snapshots: Snapshots, argocd_ui_url: Option<String>) -> Self {
+    pub fn new(broker: Broker, snapshots: Snapshots) -> Self {
         Self {
             broker,
             snapshots,
-            argocd_ui_url,
             cache_for: VIEW_CACHE,
             cache: Arc::default(),
         }
@@ -137,26 +135,9 @@ impl UiState {
     }
 }
 
-/// Argo CD's page of the Application a view is about, under `base` (the
-/// admin's `ARGOCD_UI_URL`); `None` without one, and the panel then shows
-/// no "Open in Argo CD".
-pub fn argocd_link(base: Option<&str>, view: &Value) -> Option<String> {
-    let base = base?;
-    let name = view.get("app_name")?.as_str().filter(|n| !n.is_empty())?;
-    Some(match view.get("app_namespace").and_then(Value::as_str) {
-        Some(ns) if !ns.is_empty() => format!(
-            "{base}/applications/{}/{}",
-            encode_component(ns),
-            encode_component(name)
-        ),
-        _ => format!("{base}/applications/{}", encode_component(name)),
-    })
-}
-
 /// One `/ui/api/status` answer.
 pub struct StatusBody<'a> {
     pub wait: &'a Wait,
-    pub argocd_url: Option<String>,
     /// The view shown: fresh, kept, or the last one read.
     pub view: Option<&'a Value>,
     /// When `view` was read (Unix ms).
@@ -174,7 +155,6 @@ impl StatusBody<'_> {
             "gate": { "state": self.wait.state, "resolved_at": self.wait.resolved_at },
             "app": self.wait.app,
             "image": self.wait.image,
-            "argocd_url": self.argocd_url,
             "observed_at": self.observed_at,
             "kept": self.kept.map(|(k, at)| json!({ "kind": k.as_str(), "taken_at": at })),
             "error": self.error,
@@ -352,7 +332,6 @@ async fn answer(state: &UiState, wait: &Wait) -> Value {
                 error: Value| {
         StatusBody {
             wait,
-            argocd_url: view.and_then(|v| argocd_link(state.argocd_ui_url.as_deref(), v)),
             view,
             observed_at,
             kept,
