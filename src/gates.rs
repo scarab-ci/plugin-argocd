@@ -560,14 +560,22 @@ async fn resolve_one(broker: &Broker, api: &GateApi, gate: &PendingGate) -> Outc
     }
     // A pass or a fail always comes from a read in this pass.
     if let (Judgement::Pass { .. } | Judgement::Fail { .. }, Some(managed)) = (&verdict, &managed) {
+        // Kept at once without the Pods, so a panel that asks while the
+        // tree is read already gets the view at resolution; then again with
+        // them.
+        if let Ok(view) = serde_json::to_value(build_view(&application, managed, None, image)) {
+            api.snapshots.put_resolved(&gate.run, &gate.attempt, view);
+        }
         let tree: Option<ApplicationTree> = broker
             .argocd_get(&format!("{path}/resource-tree"), &query)
             .await
             .inspect_err(|e| tracing::debug!(error = %e, "argocd: resource tree not read"))
             .ok();
-        let view = build_view(&application, managed, tree.as_ref(), image);
-        if let Ok(view) = serde_json::to_value(view) {
-            api.snapshots.put_resolved(&gate.run, &gate.attempt, view);
+        if let Some(tree) = tree {
+            let view = build_view(&application, managed, Some(&tree), image);
+            if let Ok(view) = serde_json::to_value(view) {
+                api.snapshots.put_resolved(&gate.run, &gate.attempt, view);
+            }
         }
     }
     match verdict {

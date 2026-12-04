@@ -233,7 +233,10 @@ fn pod_reason(node: &ResourceNode) -> Option<String> {
 }
 
 /// The Pods of each workload, found by walking each Pod's owners up the
-/// tree (Pod → ReplicaSet → Deployment, Pod → StatefulSet, …).
+/// tree (Pod → ReplicaSet → Deployment, Pod → StatefulSet, …). Argo CD
+/// builds a node's `parentRefs` from its owner references; an owner is
+/// found by uid, else by kind, namespace and name, and a ref without a
+/// group matches any.
 fn pods_by_workload<'a>(
     tree: &'a ApplicationTree,
     workloads: &[&Workload],
@@ -243,6 +246,11 @@ fn pods_by_workload<'a>(
         .iter()
         .filter(|n| !n.uid.is_empty())
         .map(|n| (n.uid.as_str(), n))
+        .collect();
+    let by_name: HashMap<(&str, &str, &str), &ResourceNode> = tree
+        .nodes
+        .iter()
+        .map(|n| ((n.kind.as_str(), n.namespace.as_str(), n.name.as_str()), n))
         .collect();
     let mut out = vec![Vec::new(); workloads.len()];
     for pod in tree
@@ -256,7 +264,7 @@ fn pods_by_workload<'a>(
             let mut next = Vec::new();
             for r in &refs {
                 if let Some(i) = workloads.iter().position(|w| {
-                    w.group == r.group
+                    (r.group.is_empty() || w.group == r.group)
                         && w.kind == r.kind
                         && w.namespace == r.namespace
                         && w.name == r.name
@@ -264,7 +272,10 @@ fn pods_by_workload<'a>(
                     out[i].push(pod);
                     break 'up;
                 }
-                if let Some(owner) = by_uid.get(r.uid.as_str()) {
+                let owner = by_uid.get(r.uid.as_str()).or_else(|| {
+                    by_name.get(&(r.kind.as_str(), r.namespace.as_str(), r.name.as_str()))
+                });
+                if let Some(owner) = owner {
                     next.extend(owner.parent_refs.iter().cloned());
                 }
             }

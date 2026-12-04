@@ -59,6 +59,8 @@ pub struct UiState {
     broker: Broker,
     snapshots: Snapshots,
     argocd_ui_url: Option<String>,
+    /// How long one read answers every viewer ([`VIEW_CACHE`]).
+    cache_for: Duration,
     cache: Arc<Mutex<ReadCache>>,
 }
 
@@ -78,8 +80,16 @@ impl UiState {
             broker,
             snapshots,
             argocd_ui_url,
+            cache_for: VIEW_CACHE,
             cache: Arc::default(),
         }
+    }
+
+    /// Answer each viewer from one read for `cache_for` instead of
+    /// [`VIEW_CACHE`]; zero reads every time.
+    pub fn with_view_cache(mut self, cache_for: Duration) -> Self {
+        self.cache_for = cache_for;
+        self
     }
 
     /// The view of `app` for `image`, read at most once per [`VIEW_CACHE`].
@@ -88,7 +98,7 @@ impl UiState {
         {
             let cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
             if let Some((at, read)) = cache.get(&key) {
-                if at.elapsed() < VIEW_CACHE {
+                if at.elapsed() < self.cache_for {
                     return read.clone();
                 }
             }
@@ -96,7 +106,7 @@ impl UiState {
         let read = read_view(&self.broker, app, image).await;
         let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
         if cache.len() >= MAX_CACHED {
-            cache.retain(|_, (at, _)| at.elapsed() < VIEW_CACHE);
+            cache.retain(|_, (at, _)| at.elapsed() < self.cache_for);
             if cache.len() >= MAX_CACHED {
                 cache.clear();
             }

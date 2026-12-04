@@ -49,11 +49,13 @@ impl World {
         )
         .unwrap();
         let snapshots = Snapshots::new(None);
+        // Every request reads Argo CD: the tests change it between them.
         let state = UiState::new(
             broker.clone(),
             snapshots.clone(),
             Some("https://argocd.example.com".into()),
-        );
+        )
+        .with_view_cache(Duration::ZERO);
         Self {
             fake,
             fb,
@@ -233,8 +235,6 @@ async fn an_open_gate_answers_where_the_image_is_in_each_state() {
     let w = World::new().await;
     for (phase, spec) in each_state() {
         w.fake.put_app("argocd", "payments-api", spec);
-        // Past the read cache: each state is a fresh read.
-        tokio::time::sleep(ui::VIEW_CACHE + Duration::from_millis(50)).await;
         let (status, body) = w.status("open").await;
         assert_eq!(status, StatusCode::OK, "{phase}: {body}");
         let v = &body["view"];
@@ -287,9 +287,15 @@ async fn an_open_gate_answers_where_the_image_is_in_each_state() {
                     (Some("app-0"), Some(true))
                 );
                 assert_eq!(api["live"][0]["image"], NEW, "the target image first");
+                let sidecar = &v["containers"][1]["live"][0];
                 assert_eq!(
-                    v["containers"][1]["live"][0]["ready"], 6,
-                    "the sidecar on every Pod"
+                    (
+                        sidecar["image"].as_str(),
+                        sidecar["ready"].as_u64(),
+                        sidecar["starting"].as_u64()
+                    ),
+                    (Some(SIDECAR), Some(5), Some(1)),
+                    "the sidecar on every Pod, by readiness"
                 );
             }
             "live" => {
@@ -395,7 +401,6 @@ async fn argo_cd_out_of_reach_keeps_the_last_view_and_says_so() {
         "/api/v1/applications/payments-api".into(),
         Upstream::Status(503),
     );
-    tokio::time::sleep(ui::VIEW_CACHE + Duration::from_millis(50)).await;
     let (status, body) = w.status("open").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["error"]["kind"], "argocd_unreachable");
