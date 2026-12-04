@@ -204,16 +204,22 @@
     }).then(function (res) {
       if (mine !== seq) return null;
       if (res.status === 401) {
-        // Keep what is shown, ask the page for a new token, and read again
-        // when its next context brings one.
-        waitingForAccess = true;
-        var now = Date.now();
-        if (now - refusedAt >= REFUSED_EVERY_MS) {
-          refusedAt = now;
-          post({ type: "scarab:token-refused" });
-        }
-        render();
-        return null;
+        // Only Scarab's own refusal (code plugin_frame_session) asks the page
+        // for a new token: keep what is shown and read again when the next
+        // context brings one. Any other 401 is a plugin error.
+        return res.json().then(function (b) { return b && b.code; }, function () { return null; }).then(function (code) {
+          if (mine !== seq) return;
+          if (code !== "plugin_frame_session") {
+            problem = { kind: "plugin_unreachable", status: 401 };
+            return;
+          }
+          waitingForAccess = true;
+          var now = Date.now();
+          if (now - refusedAt >= REFUSED_EVERY_MS) {
+            refusedAt = now;
+            post({ type: "scarab:token-refused" });
+          }
+        });
       }
       waitingForAccess = false;
       if (res.status === 404) {
