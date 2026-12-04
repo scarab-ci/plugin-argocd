@@ -18,6 +18,10 @@ license = "AGPL-3.0-only"
 # repository at a commit, like any plugin's manifest); it is the authority on
 # what this plugin may read.
 
+# A workspace of its own: a clone checked out inside another Cargo
+# workspace (Scarab's `.workspaces/`) would otherwise be taken for a member.
+[workspace]
+
 [lib]
 name = "scarab_plugin_argocd"
 path = "src/lib.rs"
@@ -38,6 +42,14 @@ tracing = { version = "0.1" }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # The gate pass reads several Applications at once (`buffer_unordered`).
 futures = { version = "0.3" }
+# The frame's server (`src/ui/`): the Run page's step panel loads the page
+# and its data from this plugin, through core, on the endpoint port. Three
+# static files and one JSON route; axum (http1 only, no JSON or query
+# extractors) is already in the lock as the test fakes' server, and hyper
+# alone would mean hand-written routing and body handling.
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+# Decodes core's `x-scarab-frame-context` header (base64url JSON).
+base64 = { version = "0.22" }
 
 [dev-dependencies]
 # The tests run the plugin against a fake broker (tests/support/fake_broker.rs)
@@ -46,6 +58,11 @@ futures = { version = "0.3" }
 # core crate: the manifest types and the read-rule matcher core's broker uses,
 # so the fake applies `manifest.json` as core does. Test-only: none of these
 # is linked into the plugin binary.
-scarab-plugin = { git = "https://github.com/thulasi-ram/scarab-ci", tag = "v0.9.0" }
-axum = { version = "0.8" }
+#
+# TEMPORARY: a path to the framed-UI worktree, the first `scarab-plugin` with
+# the manifest's `ui` field. Put it back to a release tag that has `ui`
+# before this merges: CI checks out this repository alone and runs
+# `--locked`, so a path here does not build there.
+scarab-plugin = { path = "../framed/crates/scarab-plugin" }
+axum = { version = "0.8", features = ["json"] }
 tower = { version = "0.5", features = ["util"] }
