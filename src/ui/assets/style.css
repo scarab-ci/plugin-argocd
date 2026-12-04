@@ -41,8 +41,8 @@ body { padding: 16px 20px 20px; }
 button.link { border: 0; background: none; padding: 0; font: inherit; color: var(--emerald); cursor: pointer; white-space: nowrap; }
 button.link:hover { text-decoration: underline; }
 .m { font: var(--t-mono); }
-/* One path segment of a name (app.js words()): never broken at a hyphen,
-   only when it is wider than the line. */
+/* A name, and each path segment in it (app.js words()): never broken at a
+   hyphen, only when it is wider than the line. */
 .nb { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
 .lb { font: var(--t-label); }
 .dim { color: var(--muted-sage); }

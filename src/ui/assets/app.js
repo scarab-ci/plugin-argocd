@@ -128,8 +128,9 @@
   }
 
   // Text whose words with a "-" or "/" (image references, Pod and hook
-  // names) never break at a hyphen: each path segment stays whole, and the
-  // line breaks only after a "/", or inside a segment wider than the line.
+  // names) never break at a hyphen: such a word moves to the next line
+  // whole, breaks after a "/" only when it is wider than the line, and
+  // inside a path segment only when that segment is.
   function words(text) {
     if (text == null || text === "") return null;
     return String(text).split(/( +)/).map(function (w) {
@@ -139,7 +140,8 @@
         if (w[i] === "/") { segs.push(w.slice(from, i + 1)); from = i + 1; }
       }
       if (from < w.length) segs.push(w.slice(from));
-      return segs.map(function (seg, i) { return [i ? h("wbr") : null, h("span", { class: "nb" }, seg)]; });
+      if (segs.length === 1) return h("span", { class: "nb" }, w);
+      return h("span", { class: "nb" }, segs.map(function (seg, i) { return [i ? h("wbr") : null, h("span", { class: "nb" }, seg)]; }));
     });
   }
 
