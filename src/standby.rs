@@ -8,13 +8,16 @@
 //! Each check is logged; a failure is logged and retried at the next check,
 //! never fatal — a killed installation answers 403 until the runtime scales
 //! it to zero. An installation that resolves gates also answers its
-//! `wait-live` waits ([`crate::gates`], ADR-0076 §7).
+//! `wait-live` waits ([`crate::gates`], ADR-0076 §7), and one that declares
+//! UI pages serves the step panel on the endpoint port ([`crate::ui`]).
 
 use tokio::sync::watch;
 
 use crate::broker::{Broker, BrokerError};
 use crate::config::Config;
 use crate::gates::{resolve_pass, GateApi, PassReport};
+use crate::snapshot::Snapshots;
+use crate::ui::{self, UiState};
 
 /// What one check saw.
 #[derive(Debug)]
@@ -40,11 +43,30 @@ pub async fn check(broker: &Broker) -> Result<Check, BrokerError> {
 /// `wait-live` waits every `cfg.gate_interval` ([`crate::gates`]).
 pub async fn run(cfg: Config, mut stop: watch::Receiver<bool>) -> Result<(), String> {
     let broker = Broker::new(&cfg.broker_url, cfg.token_file.clone(), cfg.request_timeout)?;
+    let snapshot_dir = cfg.data_dir.as_ref().map(|d| d.join("snapshots")).filter(|dir| {
+        std::fs::create_dir_all(dir)
+            .inspect_err(|e| {
+                tracing::warn!(error = %e, dir = %dir.display(), "argocd: snapshots kept in memory only")
+            })
+            .is_ok()
+    });
+    let snapshots = Snapshots::new(snapshot_dir);
     let api = cfg
         .api_token_file
         .clone()
         .map(|file| GateApi::new(&cfg.broker_url, file, cfg.request_timeout))
-        .transpose()?;
+        .transpose()?
+        .map(|api| api.with_snapshots(snapshots.clone()));
+    if let Some(port) = cfg.endpoint_port {
+        let state = UiState::new(broker.clone(), snapshots.clone(), cfg.argocd_ui_url.clone());
+        let stop = stop.clone();
+        // The panel is a view: if it cannot serve, the gates still run.
+        tokio::spawn(async move {
+            if let Err(e) = ui::serve(port, state, stop).await {
+                tracing::error!(error = %e, "argocd: the step panel is not served");
+            }
+        });
+    }
     let tick = match &api {
         Some(_) => cfg.gate_interval.min(cfg.check_interval),
         None => cfg.check_interval,

@@ -1,0 +1,321 @@
+//! The step panel: the page the Run page shows below a `wait-live` step,
+//! in a sandboxed frame, and the data it reads.
+//!
+//! Core forwards the frame's requests to this server, on the port it names
+//! (`SCARAB_ENDPOINT_PORT`), under `/ui/`:
+//!
+//! - `GET /ui/step.html`, `/ui/app.js`, `/ui/style.css`: the page. The same
+//!   bytes for every viewer and Run, built into the binary; core serves
+//!   them without a credential, so anyone with the installation id can read
+//!   them, and they hold nothing secret.
+//! - `GET /ui/api/status`: the view of one wait ([`crate::view`]), for the
+//!   wait core names in the `x-scarab-frame-context` header ([`context`]).
+//!   While the gate is open it is read from Argo CD (through the broker; one
+//!   read per Application and image every [`VIEW_CACHE`], however many
+//!   viewers poll). Once it resolved, it is the view kept when the gate
+//!   pass answered it, else the last one read while it was open
+//!   ([`crate::snapshot`]): never Argo CD's state now.
+//!
+//! The page itself never sees the viewer's credential: the frame sends its
+//! token to core, and core sends this server only the context.
+//!
+//! Answers: 200 with the view (and an `error` when Argo CD could not be
+//! read, over the last view read); 400 for a missing or bad context; 404
+//! when the context names no reached `wait-live` wait.
+
+pub mod context;
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::extract::State;
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::Router;
+use serde_json::{json, Value};
+use tokio::sync::watch;
+
+use crate::argo::{application_ref, Application, ApplicationTree, ManagedResources};
+use crate::broker::{encode_component, Broker, BrokerError};
+use crate::snapshot::{now_ms, Kept, Snapshot, Snapshots};
+use crate::view::build_view;
+use context::{FrameContext, Wait, FRAME_CONTEXT_HEADER};
+
+/// How long one read of an Application answers every viewer of it.
+pub const VIEW_CACHE: Duration = Duration::from_secs(4);
+/// The most Application reads the cache holds.
+const MAX_CACHED: usize = 256;
+
+const STEP_HTML: &str = include_str!("assets/step.html");
+const APP_JS: &str = include_str!("assets/app.js");
+const STYLE_CSS: &str = include_str!("assets/style.css");
+
+/// What the panel's server shares across requests.
+#[derive(Clone)]
+pub struct UiState {
+    broker: Broker,
+    snapshots: Snapshots,
+    argocd_ui_url: Option<String>,
+    cache: Arc<Mutex<ReadCache>>,
+}
+
+/// Each `(app, image)` read, and when it was made.
+type ReadCache = HashMap<(String, String), (Instant, Read)>;
+
+/// One read of an Application for an image: the view, or why there is none.
+#[derive(Clone)]
+enum Read {
+    View(Value),
+    Failed(Value),
+}
+
+impl UiState {
+    pub fn new(broker: Broker, snapshots: Snapshots, argocd_ui_url: Option<String>) -> Self {
+        Self {
+            broker,
+            snapshots,
+            argocd_ui_url,
+            cache: Arc::default(),
+        }
+    }
+
+    /// Argo CD's page of an Application, when the admin set its address.
+    fn argocd_url(&self, view: &Value) -> Option<String> {
+        let base = self.argocd_ui_url.as_deref()?;
+        let name = view.get("app_name")?.as_str().filter(|n| !n.is_empty())?;
+        Some(match view.get("app_namespace").and_then(Value::as_str) {
+            Some(ns) if !ns.is_empty() => format!(
+                "{base}/applications/{}/{}",
+                encode_component(ns),
+                encode_component(name)
+            ),
+            _ => format!("{base}/applications/{}", encode_component(name)),
+        })
+    }
+
+    /// The view of `app` for `image`, read at most once per [`VIEW_CACHE`].
+    async fn read(&self, app: &str, image: &str) -> Read {
+        let key = (app.to_string(), image.to_string());
+        {
+            let cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some((at, read)) = cache.get(&key) {
+                if at.elapsed() < VIEW_CACHE {
+                    return read.clone();
+                }
+            }
+        }
+        let read = read_view(&self.broker, app, image).await;
+        let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+        if cache.len() >= MAX_CACHED {
+            cache.retain(|_, (at, _)| at.elapsed() < VIEW_CACHE);
+            if cache.len() >= MAX_CACHED {
+                cache.clear();
+            }
+        }
+        cache.insert(key, (Instant::now(), read.clone()));
+        read
+    }
+}
+
+/// Read the Application, its managed resources and its resource tree, and
+/// build the view. A tree that cannot be read leaves the Pods unknown.
+async fn read_view(broker: &Broker, app: &str, image: &str) -> Read {
+    let Some((namespace, name)) = application_ref(app) else {
+        return Read::Failed(json!({ "kind": "bad_app" }));
+    };
+    let unreachable = |e: BrokerError| {
+        Read::Failed(json!({ "kind": "argocd_unreachable", "status": e.status() }))
+    };
+    let query: Vec<(&str, &str)> = namespace
+        .map(|ns| ("appNamespace", ns))
+        .into_iter()
+        .collect();
+    let path = format!("/api/v1/applications/{}", encode_component(name));
+    let application: Application = match broker.argocd_get(&path, &query).await {
+        Ok(a) => a,
+        Err(e) => return unreachable(e),
+    };
+    let managed: ManagedResources = match broker
+        .argocd_get(&format!("{path}/managed-resources"), &query)
+        .await
+    {
+        Ok(m) => m,
+        Err(e) => return unreachable(e),
+    };
+    let tree: Option<ApplicationTree> = broker
+        .argocd_get(&format!("{path}/resource-tree"), &query)
+        .await
+        .inspect_err(|e| tracing::debug!(error = %e, "argocd: resource tree not read"))
+        .ok();
+    let view = build_view(&application, &managed, tree.as_ref(), image);
+    Read::View(serde_json::to_value(view).unwrap_or(Value::Null))
+}
+
+/// The panel's routes.
+pub fn router(state: UiState) -> Router {
+    Router::new()
+        .route(
+            "/ui/step.html",
+            get(|h: HeaderMap| async move { asset(&h, STEP_HTML, "text/html; charset=utf-8") }),
+        )
+        .route(
+            "/ui/app.js",
+            get(|h: HeaderMap| async move { asset(&h, APP_JS, "text/javascript; charset=utf-8") }),
+        )
+        .route(
+            "/ui/style.css",
+            get(|h: HeaderMap| async move { asset(&h, STYLE_CSS, "text/css; charset=utf-8") }),
+        )
+        .route("/ui/api/status", get(status))
+        .fallback(|| async {
+            json_response(StatusCode::NOT_FOUND, json!({ "error": "not_found" }))
+        })
+        .with_state(state)
+}
+
+/// Serve the panel on `port` until `stop` turns true.
+pub async fn serve(
+    port: u16,
+    state: UiState,
+    mut stop: watch::Receiver<bool>,
+) -> Result<(), String> {
+    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|e| format!("binding {addr}: {e}"))?;
+    tracing::info!(%addr, "argocd: serving the step panel");
+    axum::serve(listener, router(state))
+        .with_graceful_shutdown(async move {
+            while !*stop.borrow() {
+                if stop.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await
+        .map_err(|e| format!("serving {addr}: {e}"))
+}
+
+/// A strong ETag of `body`: FNV-1a, 64 bits.
+fn etag(body: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in body.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("\"{h:016x}\"")
+}
+
+fn asset(headers: &HeaderMap, body: &'static str, content_type: &'static str) -> Response {
+    let tag = etag(body);
+    let fresh = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|t| t.trim() == tag));
+    let mut resp = if fresh {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        (StatusCode::OK, body).into_response()
+    };
+    let h = resp.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if let Ok(v) = HeaderValue::from_str(&tag) {
+        h.insert(header::ETAG, v);
+    }
+    resp
+}
+
+fn json_response(status: StatusCode, body: Value) -> Response {
+    let mut resp = (status, body.to_string()).into_response();
+    let h = resp.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+/// `GET /ui/api/status`.
+async fn status(State(state): State<UiState>, headers: HeaderMap) -> Response {
+    let ctx = match headers
+        .get(FRAME_CONTEXT_HEADER)
+        .ok_or_else(|| "no context".to_string())
+        .and_then(|v| v.to_str().map_err(|_| "context is not text".to_string()))
+        .and_then(FrameContext::decode)
+    {
+        Ok(ctx) => ctx,
+        Err(why) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "bad_context", "message": why }),
+            )
+        }
+    };
+    let Some(wait) = ctx.wait() else {
+        return json_response(StatusCode::NOT_FOUND, json!({ "error": "no_inputs" }));
+    };
+    json_response(StatusCode::OK, answer(&state, &wait).await)
+}
+
+/// The body for one wait: the kept view once the gate resolved, else a
+/// fresh read.
+async fn answer(state: &UiState, wait: &Wait) -> Value {
+    let gate = json!({ "state": wait.state, "resolved_at": wait.resolved_at });
+    let body = |view: Option<&Value>, observed_at: Option<i64>, kept: Value, error: Value| {
+        json!({
+            "v": 1,
+            "gate": gate,
+            "app": wait.app,
+            "image": wait.image,
+            "argocd_url": view.and_then(|v| state.argocd_url(v)),
+            "observed_at": observed_at,
+            "kept": kept,
+            "error": error,
+            "view": view,
+        })
+    };
+    let kept = |s: &Snapshot, k: Kept| json!({ "kind": k.as_str(), "taken_at": s.taken_at });
+
+    // A view the gate pass kept when it answered: whatever the state says,
+    // the wait is over.
+    if let Some(s) = state.snapshots.resolved(&wait.run, &wait.attempt) {
+        return body(
+            Some(&s.view),
+            Some(s.taken_at),
+            kept(&s, Kept::AtResolution),
+            Value::Null,
+        );
+    }
+    if wait.state != "open" {
+        return match state.snapshots.last_seen(&wait.run, &wait.attempt) {
+            Some(s) => body(
+                Some(&s.view),
+                Some(s.taken_at),
+                kept(&s, Kept::LastSeen),
+                Value::Null,
+            ),
+            None => body(None, None, Value::Null, json!({ "kind": "no_snapshot" })),
+        };
+    }
+    match state.read(&wait.app, &wait.image).await {
+        Read::View(view) => {
+            state
+                .snapshots
+                .put_last_seen(&wait.run, &wait.attempt, view.clone());
+            body(Some(&view), Some(now_ms()), Value::Null, Value::Null)
+        }
+        Read::Failed(error) => match state.snapshots.last_seen(&wait.run, &wait.attempt) {
+            Some(s) => body(Some(&s.view), Some(s.taken_at), Value::Null, error),
+            None => body(None, None, Value::Null, error),
+        },
+    }
+}
