@@ -361,7 +361,7 @@ async fn answer(state: &UiState, wait: &Wait) -> Value {
     // at resolution is not shown: core has not recorded that answer yet,
     // and a fresh read says the same.
     if wait.state != "open" {
-        if let Some(s) = state.snapshots.resolved(&id) {
+        if let Some(s) = state.snapshots.resolved(&id).await {
             return body(
                 Some(&s.view),
                 Some(s.taken_at),
@@ -369,7 +369,7 @@ async fn answer(state: &UiState, wait: &Wait) -> Value {
                 Value::Null,
             );
         }
-        return match state.snapshots.last_seen(&id) {
+        return match state.snapshots.last_seen(&id).await {
             Some(s) => body(
                 Some(&s.view),
                 Some(s.taken_at),
@@ -384,7 +384,7 @@ async fn answer(state: &UiState, wait: &Wait) -> Value {
             state.snapshots.put_last_seen(&id, view.clone());
             body(Some(&view), Some(now_ms()), None, Value::Null)
         }
-        Read::Failed(error) => match state.snapshots.last_seen(&id) {
+        Read::Failed(error) => match state.snapshots.last_seen(&id).await {
             Some(s) => body(Some(&s.view), Some(s.taken_at), None, error),
             None => body(None, None, None, error),
         },
