@@ -575,8 +575,9 @@ async fn resolve_one(broker: &Broker, api: &GateApi, gate: &PendingGate) -> Outc
         return Outcome::Error("no `app` or `image` input".into());
     };
     let Some((namespace, name)) = application_ref(app) else {
-        // No Application to read, so no view is kept: the panel says the
-        // `app` input is not an Application name.
+        // No Application to read, so no view is kept. While the gate is
+        // open the panel says the `app` input is not an Application name;
+        // once this fail is recorded, it says it kept no view.
         let verdict = Judgement::Fail {
             reason: format!("`app` {app:?} is not an Argo CD Application name"),
         };
