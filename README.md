@@ -26,6 +26,71 @@ An org admin installs it like any other plugin:
 
 3. Bind the `argocd` connection slot to your Argo CD URL with a bearer token,
    and add the installation to a plugin list.
+4. Optional: set the config key `ARGOCD_UI_URL` to the address people open
+   Argo CD at, for the step panel's "Open in Argo CD" link. Scarab opens the
+   link only when its origin is the `argocd` connection's origin.
+5. Optional: give the installation storage. The step panel then keeps what it
+   showed when each gate resolved across restarts of the plugin.
+
+## The step panel
+
+The manifest asks for `contribute_ui` and declares one `step_panel` page. On
+a Run, below each `wait-live` step, Scarab shows it in a sandboxed frame. It
+answers one question for the person waiting: is my image serving yet?
+
+- One sentence, such as "9f3c2e1 is on 3 of 5 Pods."
+- A tracker with four stops: Argo renders your image, applied to the
+  cluster, Pods on your image, live.
+- For each container, the image the target manifests name next to the
+  images the live Pods run, with one square per Pod.
+- The image lines Argo CD will change, while a sync is due or has failed.
+
+It covers every state of the gate: Argo CD has not seen the new revision,
+syncing, Pods rolling, live, sync failed and degraded. While the gate is
+open it reads Argo CD every 5 s. Once the gate resolved it shows the view the
+plugin kept when it passed or failed the gate, not Argo CD's state now. When
+it cannot reach the plugin or Argo CD, it says so over the last view it had.
+It has no buttons that change anything.
+
+The plugin serves it on the port Scarab names (`SCARAB_ENDPOINT_PORT`):
+
+- `/ui/step.html`, `/ui/app.js`, `/ui/style.css`: the page, built into the
+  binary. Scarab serves these files without a credential, so **anyone with
+  the installation id can read them**. They hold no data and no secret.
+- `/ui/api/status`: the view of one wait. Scarab calls it with the
+  `x-scarab-frame-context` header, which names the Run, the gate step and,
+  once the wait is reached, the gate's `app` and `image`. The plugin never
+  sees the viewer's credential. 400 without a valid context, 404 when the
+  context has no gate inputs.
+
+The Pods come from one more read rule, `GET
+/api/v1/applications/*/resource-tree`. The managed resources list only what
+Argo CD applies from git; after a sync the Deployment there names the new
+image only, so it cannot say which Pods still run the old one, or which new
+Pods are ready.
+
+## Screenshots
+
+Captured with the preview, which runs the panel with fixed Argo CD data and
+no Scarab or Argo CD:
+
+```sh
+cargo run --example preview      # then open http://127.0.0.1:8099/
+```
+
+`preview/index.html` mounts the frame as Scarab's Run page does and has
+switches for the state, the theme and the width; the query string sets them
+(`?state=progressing&theme=dark&width=phone`).
+
+| State | Light | Dark |
+|-------|-------|------|
+| Argo CD has not seen the revision | ![](docs/screenshots/waiting-light.png) | ![](docs/screenshots/waiting-dark.png) |
+| Syncing | ![](docs/screenshots/syncing-light.png) | ![](docs/screenshots/syncing-dark.png) |
+| Pods rolling | ![](docs/screenshots/progressing-light.png) | ![](docs/screenshots/progressing-dark.png) |
+| Live | ![](docs/screenshots/live-light.png) | ![](docs/screenshots/live-dark.png) |
+| Sync failed | ![](docs/screenshots/sync_failed-light.png) | ![](docs/screenshots/sync_failed-dark.png) |
+| Degraded | ![](docs/screenshots/degraded-light.png) | ![](docs/screenshots/degraded-dark.png) |
+| Plugin unreachable | ![](docs/screenshots/unreachable-light.png) | ![](docs/screenshots/unreachable-dark.png) |
 
 ## Develop
 
@@ -38,7 +103,9 @@ docker build -t plugin-argocd .
 The tests run the plugin against a fake broker and a fake Argo CD, both in
 process: no database and no network calls. The `scarab-plugin`
 dev-dependency (the manifest types and the read-rule matcher Scarab's broker
-uses) is pinned to a Scarab release tag.
+uses) is pinned to a Scarab release tag. While the manifest's `ui` field is
+new, it is a path to a local Scarab checkout instead, and CI cannot build it
+until it is a tag again.
 
 `tests/fixtures/broker_routes.json` lists the broker routes this plugin calls,
 and `tests/broker_routes.rs` checks it calls no others. Scarab keeps a copy at
