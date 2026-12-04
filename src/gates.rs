@@ -379,7 +379,7 @@ impl GateApi {
     /// with a read here closed without the plugin answering it (it expired,
     /// a person rejected it, its Run was cancelled): keep its last view for
     /// the step panel ([`Snapshots::close`]).
-    fn forget_closed_waits(&self, gates: &[PendingGate]) {
+    async fn forget_closed_waits(&self, gates: &[PendingGate]) {
         let open: std::collections::HashSet<WaitId> = gates.iter().map(Self::wait_key).collect();
         self.noted
             .lock()
@@ -397,7 +397,7 @@ impl GateApi {
                 keep
             });
         for (id, view) in closed {
-            self.snapshots.close(&id, view);
+            self.snapshots.close(&id, view).await;
         }
     }
 
@@ -556,7 +556,7 @@ pub async fn resolve_pass(
         .collect()
         .await;
     outcomes.sort_by_key(|(i, _)| *i);
-    api.forget_closed_waits(&gates);
+    api.forget_closed_waits(&gates).await;
     let mut report = PassReport::default();
     for (i, outcome) in outcomes {
         let gate = &gates[i];
@@ -636,7 +636,7 @@ async fn resolve_one(broker: &Broker, api: &GateApi, gate: &PendingGate) -> Outc
         // tree is read already gets the view at resolution; then again with
         // them.
         if let Ok(view) = serde_json::to_value(build_view(&application, managed, None, image)) {
-            api.snapshots.put_resolved(&id, view);
+            api.snapshots.put_resolved(&id, view).await;
         }
         let tree: Option<ApplicationTree> = broker
             .argocd_get(&format!("{path}/resource-tree"), &query)
@@ -646,7 +646,7 @@ async fn resolve_one(broker: &Broker, api: &GateApi, gate: &PendingGate) -> Outc
         if let Some(tree) = tree {
             let view = build_view(&application, managed, Some(&tree), image);
             if let Ok(view) = serde_json::to_value(view) {
-                api.snapshots.put_resolved(&id, view);
+                api.snapshots.put_resolved(&id, view).await;
             }
         }
     }
