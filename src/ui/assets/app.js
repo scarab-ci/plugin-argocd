@@ -280,9 +280,8 @@
 
   function headline(body) {
     var v = body.view, p = v.pods, tag = tagOf(v.image), op = v.operation || {};
-    var onImage = p.ready + p.starting + p.failing;
     var rest = p.other > 0
-      ? (onImage === 0 ? "All " + p.other + " Pods still run " + oldTags(v) + "." : "The rest still run " + oldTags(v) + ".")
+      ? (p.ready === 0 ? "All " + p.other + " Pods still run " + oldTags(v) + "." : "The rest still run " + oldTags(v) + ".")
       : "";
     var lines;
     switch (v.phase) {
@@ -362,10 +361,12 @@
   function liveCell(v, c) {
     if (!v.pods_known) return h("span", { class: "dim" }, "not counted");
     if (!c.live.length) return h("span", { class: "dim" }, "no Pods");
+    var single = c.live.length === 1 && c.live[0].starting === 0 && c.live[0].failing === 0;
     var parts = c.live.map(function (l) {
       var n = l.ready + l.starting + l.failing;
       var name = l.image ? tagOf(l.image) : "another image";
-      if (!c.requested || (l.starting === 0 && l.failing === 0)) return [n + " × ", h("span", { class: "m" }, name)];
+      if (!c.requested || single) return [n + " × ", h("span", { class: "m" }, name)];
+      if (l.starting === 0 && l.failing === 0) return [n + " on ", h("span", { class: "m" }, name)];
       var extra = [];
       if (l.starting) extra.push(l.starting + " starting");
       if (l.failing) extra.push(l.failing + " cannot run it");

@@ -489,7 +489,8 @@ pub fn build_view(
             })
         }
         Phase::Degraded => {
-            let mut lines = vec![a.label.clone()];
+            let reason = a.label.strip_prefix("degraded: ").unwrap_or(&a.label);
+            let mut lines = vec![reason.to_string()];
             if let Some(p) = pod_list.iter().find(|p| p.state == PodState::Failing) {
                 match &p.reason {
                     Some(r) => lines.push(format!("Pod {}: {r}", p.name)),
