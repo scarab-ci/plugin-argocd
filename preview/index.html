@@ -105,9 +105,13 @@ const GATE = { live: "passed", sync_failed: "failed", degraded: "failed" };
 const LINKS = { dashboard: "https://argocd.example.com" };
 
 // Scarab's rule for an open-link path: under the bound address, or null.
+// Before its query or fragment the path holds no encoded separator or dot
+// (%2f, %5c, %2e), no %25 and no `;`.
 function linkTarget(base, path) {
+  if (base.includes("?") || base.includes("#")) return null;
   if (typeof path !== "string" || path.length > 2048 || path[0] !== "/" || path.startsWith("//")) return null;
   if (/[\s\\\u0000-\u001f\u007f]/.test(path)) return null;
+  if (/%2f|%5c|%2e|%25|;/i.test(path.split(/[?#]/)[0])) return null;
   try {
     const b = new URL(base), u = new URL(base + path);
     const under = b.pathname === "/" ? b.origin + "/" : b.href + "/";
