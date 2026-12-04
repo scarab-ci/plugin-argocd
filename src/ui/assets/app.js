@@ -7,23 +7,33 @@
 //   frame → page  {type:"scarab:ready", v:1}
 //                 {type:"scarab:resize", v:1, height}
 //                 {type:"scarab:open-link", v:1, url}
+//                 {type:"scarab:token-refused", v:1}
 //   page → frame  {type:"scarab:context", v:1, context}
 //
 // The context carries the theme tokens, the step's gate state and a token
 // for this frame's data route. Data comes from `api/status` (relative to the
 // page), with that token as `Authorization: Bearer`. While the gate is open
-// the panel reads it every 5 s; once the gate resolved, it reads the view
-// the plugin kept then. It reads and links; it never writes.
+// the panel reads it every 5 s; once the gate's state is anything else, it
+// reads the view the plugin kept. It reads and links; it never writes.
+//
+// A 401 means the token was refused: the panel posts scarab:token-refused
+// (at most once per 10 s), keeps what it shows, and reads again when the
+// next scarab:context brings a token.
+//
+// Gate states: open, passed, failed, expired, cancelled. A state the panel
+// does not know reads as over, in neutral words.
 "use strict";
 (function () {
   var V = 1;
   var POLL_MS = 5000;
+  var REFUSED_EVERY_MS = 10000;
 
   var ctx = null; // the latest context
   var data = null; // the last answer that carried a view
   var problem = null; // why the last read gave no fresh view
   var notReached = false; // the gate's wait is not reached yet
   var waitingForAccess = false; // a 401: wait for the next context
+  var refusedAt = 0; // when scarab:token-refused was last posted
   var resolvedTries = 0; // reads of a resolved gate that had no view kept at resolution
   var MAX_RESOLVED_TRIES = 3;
   var timer = null;
@@ -122,6 +132,11 @@
 
   function gateState(c) { return c && c.step ? c.step.gate_state : null; }
 
+  // How the gate ended, after "when the gate" / "before the gate".
+  function ended(state) {
+    return { passed: "passed", failed: "failed", expired: "expired", cancelled: "was cancelled" }[state] || "closed";
+  }
+
   function list(words) {
     if (words.length < 2) return words.join("");
     return words.slice(0, -1).join(", ") + " and " + words[words.length - 1];
@@ -189,8 +204,14 @@
     }).then(function (res) {
       if (mine !== seq) return null;
       if (res.status === 401) {
-        // Keep what is shown; the page sends a new token in its next context.
+        // Keep what is shown, ask the page for a new token, and read again
+        // when its next context brings one.
         waitingForAccess = true;
+        var now = Date.now();
+        if (now - refusedAt >= REFUSED_EVERY_MS) {
+          refusedAt = now;
+          post({ type: "scarab:token-refused" });
+        }
         render();
         return null;
       }
@@ -243,9 +264,9 @@
     var rev = v.phase === "waiting" ? "at " + short(v.revision) : "target " + short(v.revision);
     var when;
     if (body.kept && body.kept.kind === "at_resolution") {
-      when = "as of " + hms(body.kept.taken_at) + ", when the gate " + (body.gate.state === "open" ? "resolved" : body.gate.state);
+      when = "as of " + hms(body.kept.taken_at) + ", when the gate " + ended(body.gate.state);
     } else if (body.kept) {
-      when = "as of " + hms(body.kept.taken_at) + ", the last read before the gate " + body.gate.state;
+      when = "as of " + hms(body.kept.taken_at) + ", the last read before the gate " + ended(body.gate.state);
     } else {
       var ago = since(body.observed_at);
       when = ago == null ? "" : "updated " + dur(ago) + " ago";
@@ -315,9 +336,13 @@
       }
       case "progressing": {
         var started = op.started_at ? " Started " + dur(since(op.started_at)) + " ago." : "";
+        // Degraded, but Argo CD has not given up: the gate keeps waiting.
+        var degraded = v.health === "Degraded"
+          ? " Argo CD reports Degraded and has not given up, so the gate keeps waiting."
+          : "";
         lines = v.pods_known
-          ? [tag + " is on " + p.ready + " of " + p.desired + " Pods.", (rest + started).trim()]
-          : [tag + " is applied and rolling out.", "Argo CD did not return its resource tree, so the Pods are not counted." + started];
+          ? [tag + " is on " + p.ready + " of " + p.desired + " Pods.", (rest + started + degraded).trim()]
+          : [tag + " is applied and rolling out.", "Argo CD did not return its resource tree, so the Pods are not counted." + started + degraded];
         break;
       }
       case "live": {
