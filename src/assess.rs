@@ -223,6 +223,15 @@ pub fn assess(app: &Application) -> Assessment {
     }
 }
 
+/// Has Argo given up on a sync of the revision the Application now targets
+/// (a finished `Failed` or `Error` operation that is current)? The
+/// [`Status::Failed`] that is not this one is a rollout given up on.
+pub fn sync_gave_up(app: &Application) -> bool {
+    app.status.operation_state.as_ref().is_some_and(|op| {
+        matches!(op.phase.as_str(), "Failed" | "Error") && operation_is_current(app, op)
+    })
+}
+
 /// An operation in flight: why it is still going.
 fn running(app: &Application, op: &OperationState) -> Assessment {
     let retries = op.retry_count.unwrap_or(0);

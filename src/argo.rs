@@ -84,6 +84,20 @@ pub struct ApplicationStatus {
     /// `OrphanedResourceWarning`, …).
     #[serde(deserialize_with = "null_default")]
     pub conditions: Vec<ApplicationCondition>,
+    /// The Application's past syncs, oldest first (Argo keeps ten by
+    /// default).
+    #[serde(deserialize_with = "null_default")]
+    pub history: Vec<RevisionHistory>,
+}
+
+/// One past sync, as `status.history` lists it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RevisionHistory {
+    pub revision: Option<String>,
+    /// RFC 3339: when the sync started and when it finished.
+    pub deploy_started_at: Option<String>,
+    pub deployed_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -225,6 +239,57 @@ pub struct ResourceDiff {
     pub hook: bool,
 }
 
+/// `GET /api/v1/applications/{name}/resource-tree`: every object Argo CD
+/// tracks for the Application, the ones it does not manage from git
+/// included (ReplicaSets, Pods), each pointing at its owners.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ApplicationTree {
+    #[serde(deserialize_with = "null_default")]
+    pub nodes: Vec<ResourceNode>,
+}
+
+/// One object of the tree. A Pod's `images` lists the images of its
+/// containers and init containers, as its spec names them; its `health`
+/// is Argo's Pod health (`Healthy` once ready, `Progressing` while it
+/// starts, `Degraded` when it cannot run, with the reason as message).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ResourceNode {
+    pub group: String,
+    pub kind: String,
+    pub namespace: String,
+    pub name: String,
+    pub uid: String,
+    #[serde(deserialize_with = "null_default")]
+    pub parent_refs: Vec<ResourceRef>,
+    #[serde(deserialize_with = "null_default")]
+    pub images: Vec<String>,
+    pub health: Option<HealthStatus>,
+    #[serde(deserialize_with = "null_default")]
+    pub info: Vec<InfoItem>,
+}
+
+/// An owner a node points at.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ResourceRef {
+    pub group: String,
+    pub kind: String,
+    pub namespace: String,
+    pub name: String,
+    pub uid: String,
+}
+
+/// A name and value Argo CD shows beside a node (`Status Reason`,
+/// `Containers`, …).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InfoItem {
+    pub name: String,
+    pub value: String,
+}
+
 /// One line of `GET /api/v1/stream/applications` (NDJSON, grpc-gateway's
 /// stream envelope): a `result` or an `error`.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -249,6 +314,24 @@ pub struct ApplicationWatchEvent {
 pub struct StreamError {
     pub message: String,
     pub http_code: Option<i64>,
+}
+
+/// The Application an `app` input names: `<name>`, in Argo CD's own
+/// namespace, or `<namespace>/<name>` (apps in any namespace, as the argocd
+/// CLI writes it), read with `?appNamespace=<namespace>`. `None` for
+/// anything else: `.` and `..` survive percent-encoding and a URL resolves
+/// them, so the read would name another path, and a further `/` is in no
+/// name. Neither becomes valid later, so the gate fails at once.
+pub fn application_ref(app: &str) -> Option<(Option<&str>, &str)> {
+    let (namespace, name) = match app.split_once('/') {
+        Some((ns, name)) => (Some(ns), name),
+        None => (None, app),
+    };
+    let names_nothing = |s: &str| s.is_empty() || s == "." || s == ".." || s.contains('/');
+    if names_nothing(name) || namespace.is_some_and(names_nothing) {
+        return None;
+    }
+    Some((namespace, name))
 }
 
 impl Application {

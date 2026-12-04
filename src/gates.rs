@@ -20,6 +20,12 @@
 //! that skips the read reuses only a wait; it never passes or fails a wait
 //! on an earlier read.
 //!
+//! When it passes or fails a wait, it keeps the step panel's view of the
+//! Application at that moment ([`crate::snapshot`]), so the panel shows
+//! what decided the gate rather than what Argo CD says later. That one read
+//! of the resource tree is the only one a pass makes, and its failure never
+//! holds an answer up.
+//!
 //! What it knows of Scarab is the gate API's HTTP contract, spelled out here
 //! in its own types. It calls that API at the broker's address, the one its
 //! network reaches, with its `scarab-api` token, which the kubelet rotates in
@@ -32,10 +38,12 @@ use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::argo::{Application, ManagedResources};
+use crate::argo::{application_ref, Application, ApplicationTree, ManagedResources};
 use crate::assess::{assess, Status};
 use crate::broker::{encode_component, Broker, BrokerError};
+use crate::snapshot::Snapshots;
 use crate::version::{normalize_image, target_images};
+use crate::view::build_view;
 
 /// The gate's name in `manifest.json`.
 pub const WAIT_LIVE: &str = "wait-live";
@@ -44,7 +52,8 @@ const PAGE_LIMIT: u32 = 100;
 /// How many waits one pass reads from Argo CD at once, so one slow or
 /// unreachable Application holds up only its own wait, not the others for
 /// its whole request timeout. Each read is two proxied requests in turn
-/// (the Application, then its managed resources), so a pass holds at most
+/// (the Application, then its managed resources; a third, the resource
+/// tree, once, when the wait is answered), so a pass holds at most
 /// this many of the broker's 16 in-flight permits per installation
 /// (`PROXY_CONCURRENCY_PER_INSTALLATION`), leaving the rest for the
 /// reachability check. A pass makes at most two requests per wait, so the
@@ -159,6 +168,8 @@ pub struct GateApi {
     /// Each open wait's last full read that left it waiting, by the same key.
     /// In memory only: a restarted plugin reads every wait again.
     last_read: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, LastRead>>>,
+    /// Where the view of an answered wait is kept for the step panel.
+    snapshots: Snapshots,
 }
 
 /// One wait's last full read (the Application and its managed resources)
@@ -195,7 +206,15 @@ impl GateApi {
             request_timeout,
             noted: Default::default(),
             last_read: Default::default(),
+            snapshots: Snapshots::default(),
         })
+    }
+
+    /// Keep the view of each answered wait in `snapshots`, which the step
+    /// panel reads.
+    pub fn with_snapshots(mut self, snapshots: Snapshots) -> Self {
+        self.snapshots = snapshots;
+        self
     }
 
     fn wait_key(gate: &PendingGate) -> String {
@@ -452,24 +471,6 @@ enum Outcome {
     Error(String),
 }
 
-/// The Application an `app` input names: `<name>`, in Argo CD's own
-/// namespace, or `<namespace>/<name>` (apps in any namespace, as the argocd
-/// CLI writes it), read with `?appNamespace=<namespace>`. `None` for
-/// anything else: `.` and `..` survive percent-encoding and a URL resolves
-/// them, so the read would name another path, and a further `/` is in no
-/// name. Neither becomes valid later, so the gate fails at once.
-fn application_ref(app: &str) -> Option<(Option<&str>, &str)> {
-    let (namespace, name) = match app.split_once('/') {
-        Some((ns, name)) => (Some(ns), name),
-        None => (None, app),
-    };
-    let names_nothing = |s: &str| s.is_empty() || s == "." || s == ".." || s.contains('/');
-    if names_nothing(name) || namespace.is_some_and(names_nothing) {
-        return None;
-    }
-    Some((namespace, name))
-}
-
 /// One pass: answer every open `wait-live` wait in `org` that Argo has
 /// decided. A wait for a gate this plugin does not know is left alone.
 ///
@@ -539,8 +540,8 @@ async fn resolve_one(broker: &Broker, api: &GateApi, gate: &PendingGate) -> Outc
         Ok(a) => a,
         Err(e) => return Outcome::Error(format!("reading `{app}`: {e}")),
     };
-    let verdict = match api.reuse_wait(gate, &application) {
-        Some(why) => Judgement::Wait { why },
+    let (verdict, managed) = match api.reuse_wait(gate, &application) {
+        Some(why) => (Judgement::Wait { why }, None),
         None => {
             let managed: ManagedResources = match broker
                 .argocd_get(&format!("{path}/managed-resources"), &query)
@@ -551,11 +552,23 @@ async fn resolve_one(broker: &Broker, api: &GateApi, gate: &PendingGate) -> Outc
             };
             let verdict = judge(&application, &managed, image);
             api.remember_read(gate, &application, &verdict);
-            verdict
+            (verdict, Some(managed))
         }
     };
     if let Err(e) = api.answer(gate, &verdict).await {
         return Outcome::Error(format!("answering: {e}"));
+    }
+    // A pass or a fail always comes from a read in this pass.
+    if let (Judgement::Pass { .. } | Judgement::Fail { .. }, Some(managed)) = (&verdict, &managed) {
+        let tree: Option<ApplicationTree> = broker
+            .argocd_get(&format!("{path}/resource-tree"), &query)
+            .await
+            .inspect_err(|e| tracing::debug!(error = %e, "argocd: resource tree not read"))
+            .ok();
+        let view = build_view(&application, managed, tree.as_ref(), image);
+        if let Ok(view) = serde_json::to_value(view) {
+            api.snapshots.put_resolved(&gate.run, &gate.attempt, view);
+        }
     }
     match verdict {
         Judgement::Pass { .. } => Outcome::Released,
