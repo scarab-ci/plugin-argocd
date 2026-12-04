@@ -2,6 +2,8 @@
 # push to main. rust-toolchain.toml pins the toolchain, so rustfmt and clippy
 # are the same here as on a laptop. The tests need no database and make no
 # network calls; `cargo` fetches the `scarab-plugin` git dev-dependency.
+# `node --check` reads the panel's scripts for syntax errors, and
+# `node --test` runs the tests of its "Open in Argo CD" rule.
 name: ci
 
 on:
@@ -27,3 +29,7 @@ jobs:
       - run: cargo fmt -- --check
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - run: cargo test --locked --all-features
+      # One file per call: node checks only the first file it is given.
+      - run: node --check src/ui/assets/app.js
+      - run: node --check src/ui/assets/links.js
+      - run: node --test src/ui/assets/links.test.mjs

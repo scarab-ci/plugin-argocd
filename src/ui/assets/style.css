@@ -1,0 +1,147 @@
+/* The Argo CD step panel. Every colour, text style and radius comes from
+   the theme tokens the Run page sends (scarab:context); this file names no
+   colour. The text styles below are the page's own until the tokens arrive.
+
+   A frame may load fonts only from its own path, so the panel serves the
+   web UI's Inter and JetBrains Mono itself (fonts/, SIL Open Font License
+   1.1). */
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url(fonts/inter-latin-400-normal.woff2) format("woff2");
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url(fonts/inter-latin-600-normal.woff2) format("woff2");
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url(fonts/jetbrains-mono-latin-500-normal.woff2) format("woff2");
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+:root {
+  --t-body: 400 13.5px/1.5 "Inter", system-ui, -apple-system, sans-serif;
+  --t-label: 600 13.5px/1.5 "Inter", system-ui, -apple-system, sans-serif;
+  --t-mono: 500 12.5px/1.5 "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--emerald-surface); color: var(--soft-white); font: var(--t-body); }
+html:not(.themed) body { visibility: hidden; }
+body { padding: 16px 20px 20px; }
+button.link { border: 0; background: none; padding: 0; font: inherit; color: var(--emerald); cursor: pointer; white-space: nowrap; }
+button.link:hover { text-decoration: underline; }
+.m { font: var(--t-mono); }
+/* A name, and each path segment in it (app.js words()): never broken at a
+   hyphen, only when it is wider than the line. */
+.nb { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
+.lb { font: var(--t-label); }
+.dim { color: var(--muted-sage); }
+.sg { color: var(--sage); }
+
+/* Name, chips and link on one row; the sub line 4 px under it, 20 px above
+   the headline. */
+.fh { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.fh .l { display: flex; flex-wrap: wrap; gap: 0 10px; align-items: baseline; min-width: 0; flex: 1 1 260px; }
+.fh .l .m { overflow-wrap: anywhere; min-width: 0; }
+.fh .l .lb { flex: none; white-space: nowrap; }
+.fh .r { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.sub { color: var(--muted-sage); margin: 0 0 20px; display: flex; flex-wrap: wrap; gap: 0 16px; }
+.chip { font: var(--t-mono); padding: 1px 8px; border-radius: 99px; border: 1px solid currentColor; white-space: nowrap; }
+.chip.ok { color: var(--ok-ink); }
+.chip.run { color: var(--running-ink); }
+.chip.warn { color: var(--warn); }
+.chip.danger { color: var(--danger); }
+.chip.old { color: var(--muted-sage); border-style: dashed; }
+
+.msg { border: 1px solid var(--danger); border-radius: var(--radius); padding: 10px 12px; margin: 0 0 20px; }
+.msg .lb { color: var(--danger); display: block; margin-bottom: 4px; }
+.msg .m { display: block; overflow-wrap: anywhere; color: var(--soft-white); }
+.stale { border: 1px dashed var(--border-warn); border-radius: var(--radius); padding: 10px 12px; margin: 0 0 20px; color: var(--sage); }
+.stale b { font: var(--t-label); color: var(--soft-white); }
+.quiet { color: var(--muted-sage); margin: 0; }
+/* The last block asks for no space below it: the body's padding is the
+   frame's bottom edge. */
+#root > :last-child { margin-bottom: 0; }
+.isstale .body { opacity: .55; filter: grayscale(.6); }
+.foot { border-top: 1px solid var(--border-soft); margin-top: 20px; padding-top: 12px; color: var(--muted-sage); display: flex; justify-content: space-between; gap: 4px 16px; flex-wrap: wrap; }
+
+.img { display: flex; min-width: 0; font: var(--t-mono); }
+.img .p { color: var(--muted-sage); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; direction: rtl; text-align: left; }
+.img .t { flex: none; white-space: nowrap; }
+.img .t.new { color: var(--ok-ink); }
+.img .t.old { color: var(--warn); }
+
+.head { font: var(--t-label); margin: 0 0 4px; }
+
+/* The tracker: stop names in Body, the current or failed one in Label,
+   the ones not reached muted. */
+.trk { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 20px 0 24px; position: relative; }
+.stop { position: relative; padding-top: 24px; padding-right: 12px; min-width: 0; }
+.stop::before { content: ""; position: absolute; top: 6px; left: 0; right: 0; height: 2px; background: var(--border); }
+.stop.done::before { background: var(--ok); }
+.stop.current::before { background: linear-gradient(90deg, var(--running) 50%, var(--border) 50%); }
+.stop.failed::before { background: var(--danger); }
+.stop:last-child::before { right: auto; width: 12px; }
+.stop i { position: absolute; top: 0; left: 0; width: 14px; height: 14px; border-radius: 50%; background: var(--emerald-surface); border: 2px solid var(--border); }
+.stop.done i { background: var(--ok); border-color: var(--ok); }
+.stop.current i { border-color: var(--running); animation: pulse 1.4s infinite; }
+.stop.failed i { background: var(--danger); border-color: var(--danger); }
+.stop .lb { display: block; font: var(--t-body); }
+.stop.current .lb, .stop.failed .lb { font: var(--t-label); }
+.stop.todo .lb { color: var(--muted-sage); }
+.stop .d { color: var(--muted-sage); display: block; overflow-wrap: anywhere; }
+
+/* The table: no gap between columns, so the row lines run through. */
+.ctable { display: grid; grid-template-columns: max-content minmax(0, 1.3fr) minmax(0, 1fr); border: 1px solid var(--border); border-radius: var(--radius); }
+.ctable > div { padding: 10px 12px; border-top: 1px solid var(--border-soft); min-width: 0; }
+.ctable > .th { border-top: 0; color: var(--muted-sage); font: var(--t-body); padding-top: 8px; padding-bottom: 6px; }
+.ctable .w { display: block; color: var(--muted-sage); font: var(--t-mono); }
+.sq { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.sq i { width: 10px; height: 10px; border-radius: 2px; display: block; }
+.sq i.n { background: var(--ok); }
+.sq i.o { border: 1.5px solid var(--warn); }
+.sq i.s { border: 1.5px solid var(--running); animation: pulse 1.4s infinite; }
+.sq i.x { background: var(--danger); }
+details { margin-top: 16px; }
+summary { cursor: pointer; color: var(--sage); }
+summary .m { color: var(--muted-sage); }
+pre.diff { margin: 8px 0 0; padding: 10px 12px; border-radius: var(--radius); background: var(--terminal); color: var(--terminal-ink); font: var(--t-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+pre.diff .del { color: var(--danger); }
+pre.diff .add { color: var(--ok); }
+pre.diff .ctx { color: var(--terminal-dim); }
+.usual { color: var(--sage); margin-top: 16px; }
+
+@keyframes pulse { 50% { opacity: .35; } }
+
+@media (max-width: 520px) {
+  body { padding: 14px 16px 16px; }
+  .trk { grid-template-columns: 1fr; gap: 0; margin: 16px 0 20px; }
+  /* One line per stop: the name, then its detail. */
+  .stop { padding: 0 0 8px 24px; min-height: 28px; }
+  .stop .lb { display: inline; margin-right: 8px; }
+  .stop .d { display: inline; }
+  .stop::before { top: 14px; bottom: 0; left: 6px; right: auto; width: 2px; height: auto; }
+  .stop i { top: 3px; }
+  .stop.current::before { background: linear-gradient(180deg, var(--running) 50%, var(--border) 50%); }
+  .stop:last-child::before { display: none; }
+  .ctable { grid-template-columns: 1fr; }
+  .ctable > .th { display: none; }
+  .ctable > div { border-top: 0; padding: 2px 12px; }
+  .ctable > div.c0 { border-top: 1px solid var(--border-soft); padding-top: 10px; }
+  .ctable > div.c0.first { border-top: 0; }
+  .ctable > div.c2 { padding-bottom: 10px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; }
+}

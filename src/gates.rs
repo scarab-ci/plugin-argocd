@@ -10,8 +10,12 @@
 //!   is live (synced, healthy, no operation running) and its **target**
 //!   manifests render `image` ([`target_images`]): the same checks as the
 //!   documented wait Step (ADR-0074 §5);
-//! - **fail**, with Argo's reason, when [`assess`] says Argo has given up
-//!   (a failed sync of the current revision, a rollout past its deadline);
+//! - **fail**, with Argo's reason (at most 1024 bytes, the gate API's
+//!   bound), when [`assess`] says Argo has given up (a failed sync of the
+//!   current revision, or a rollout past its deadline) while the target
+//!   manifests render `image`. A give-up while they render another image is
+//!   a sync or rollout of another revision, not this wait's: the wait goes
+//!   on, and its note names what Argo CD reports;
 //! - nothing otherwise: the wait stays open, and its expiry ends it.
 //!
 //! A pass reads each wait's Application, and its managed resources only
@@ -19,6 +23,15 @@
 //! wait, or that read is [`PASSES_PER_MANAGED_READ`] passes old. A pass
 //! that skips the read reuses only a wait; it never passes or fails a wait
 //! on an earlier read.
+//!
+//! When it passes or fails a wait, it keeps the step panel's view of the
+//! Application at that moment ([`crate::snapshot`]), so the panel shows
+//! what decided the gate rather than what Argo CD says later. That one read
+//! of the resource tree is the only one a pass makes, and its failure never
+//! holds an answer up. A wait that closes without the plugin answering it
+//! (it expired, a person rejected it, its Run was cancelled) keeps the view
+//! of the last read that left it waiting, without the Pods, unless the
+//! panel read a newer one.
 //!
 //! What it knows of Scarab is the gate API's HTTP contract, spelled out here
 //! in its own types. It calls that API at the broker's address, the one its
@@ -32,10 +45,12 @@ use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::argo::{Application, ManagedResources};
-use crate::assess::{assess, Status};
+use crate::argo::{application_ref, Application, ApplicationTree, ManagedResources};
+use crate::assess::{assess, clip, Status};
 use crate::broker::{encode_component, Broker, BrokerError};
+use crate::snapshot::{now_ms, Snapshot, Snapshots, WaitId};
 use crate::version::{normalize_image, target_images};
+use crate::view::build_view;
 
 /// The gate's name in `manifest.json`.
 pub const WAIT_LIVE: &str = "wait-live";
@@ -44,7 +59,8 @@ const PAGE_LIMIT: u32 = 100;
 /// How many waits one pass reads from Argo CD at once, so one slow or
 /// unreachable Application holds up only its own wait, not the others for
 /// its whole request timeout. Each read is two proxied requests in turn
-/// (the Application, then its managed resources), so a pass holds at most
+/// (the Application, then its managed resources; a third, the resource
+/// tree, once, when the wait is answered), so a pass holds at most
 /// this many of the broker's 16 in-flight permits per installation
 /// (`PROXY_CONCURRENCY_PER_INSTALLATION`), leaving the rest for the
 /// reachability check. A pass makes at most two requests per wait, so the
@@ -102,37 +118,55 @@ pub enum Judgement {
 
 /// `wait-live` on one Application: live AND serving `image`, failed, or not
 /// yet. A pure function of what Argo said, so every rule is a table test.
+///
+/// A give-up (a failed sync of the revision the Application targets, or a
+/// rollout past its deadline) fails the wait only when the target manifests
+/// render `image`. Otherwise it belongs to another revision: Argo CD has not
+/// picked up the commit that names `image` yet, and an earlier commit's
+/// failed sync is still the current one. The wait goes on, and says what
+/// Argo CD reports.
 pub fn judge(app: &Application, managed: &ManagedResources, image: &str) -> Judgement {
     let a = assess(app);
+    let images = target_images(managed);
+    let wanted = normalize_image(image);
+    let rendered = images.iter().any(|i| normalize_image(i) == wanted);
     match a.status {
-        Status::Failed => Judgement::Fail { reason: a.label },
+        Status::Failed if rendered => Judgement::Fail { reason: a.label },
+        Status::Failed => Judgement::Wait {
+            why: format!(
+                "{}; Argo CD reports {}",
+                not_rendered(image, &images),
+                a.label
+            ),
+        },
         Status::InProgress => Judgement::Wait { why: a.label },
-        Status::Live => {
-            let images = target_images(managed);
-            let wanted = normalize_image(image);
-            if images.iter().any(|i| normalize_image(i) == wanted) {
-                Judgement::Pass {
-                    revision: synced_revision(app),
-                }
-            } else {
-                // Name what the manifests do render: a mistyped reference,
-                // or one copied from a registry mirror's rewritten name,
-                // otherwise waits with no clue.
-                let rendered: Vec<&str> = images.iter().map(String::as_str).take(3).collect();
-                let more = if images.len() > 3 { ", …" } else { "" };
-                Judgement::Wait {
-                    why: format!(
-                        "synced and healthy, but its manifests do not render `{image}` yet (they render {}{more})",
-                        if rendered.is_empty() {
-                            "no images".to_string()
-                        } else {
-                            rendered.iter().map(|i| format!("`{i}`")).collect::<Vec<_>>().join(", ")
-                        }
-                    ),
-                }
-            }
-        }
+        Status::Live if rendered => Judgement::Pass {
+            revision: synced_revision(app),
+        },
+        Status::Live => Judgement::Wait {
+            why: format!("synced and healthy, but {}", not_rendered(image, &images)),
+        },
     }
+}
+
+/// Why a wait goes on while the target manifests do not render `image`:
+/// what they render instead. A mistyped reference, or one copied from a
+/// registry mirror's rewritten name, otherwise waits with no clue.
+fn not_rendered(image: &str, images: &std::collections::BTreeSet<String>) -> String {
+    let rendered: Vec<&str> = images.iter().map(String::as_str).take(3).collect();
+    let more = if images.len() > 3 { ", …" } else { "" };
+    format!(
+        "its manifests do not render `{image}` yet (they render {}{more})",
+        if rendered.is_empty() {
+            "no images".to_string()
+        } else {
+            rendered
+                .iter()
+                .map(|i| format!("`{i}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    )
 }
 
 /// The `revision` output: the target revision, or for a multi-source
@@ -153,12 +187,14 @@ pub struct GateApi {
     base: String,
     token_file: PathBuf,
     request_timeout: Duration,
-    /// The note last posted on each open wait (`<run>/<step>/<attempt>`), so
-    /// a note is posted when the reason changes, not every pass.
-    noted: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
-    /// Each open wait's last full read that left it waiting, by the same key.
+    /// The note last posted on each open wait, so a note is posted when the
+    /// reason changes, not every pass.
+    noted: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<WaitId, String>>>,
+    /// Each open wait's last full read that left it waiting.
     /// In memory only: a restarted plugin reads every wait again.
-    last_read: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, LastRead>>>,
+    last_read: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<WaitId, LastRead>>>,
+    /// Where the view of an answered wait is kept for the step panel.
+    snapshots: Snapshots,
 }
 
 /// One wait's last full read (the Application and its managed resources)
@@ -171,10 +207,15 @@ struct LastRead {
     why: String,
     /// How many passes since have reused it.
     reused: u32,
+    /// The step panel's view of that read, without the Pods: kept for the
+    /// panel if the wait closes without the plugin answering it.
+    view: Option<Snapshot>,
 }
 
 /// The most a gate note may hold (the server's bound).
 pub const GATE_NOTE_MAX_BYTES: usize = 1024;
+/// The longest fail reason the gate API accepts.
+pub const GATE_REASON_MAX_BYTES: usize = 1024;
 
 impl GateApi {
     pub fn new(
@@ -195,11 +236,19 @@ impl GateApi {
             request_timeout,
             noted: Default::default(),
             last_read: Default::default(),
+            snapshots: Snapshots::default(),
         })
     }
 
-    fn wait_key(gate: &PendingGate) -> String {
-        format!("{}/{}/{}", gate.run, gate.step, gate.attempt)
+    /// Keep the view of each answered wait in `snapshots`, which the step
+    /// panel reads.
+    pub fn with_snapshots(mut self, snapshots: Snapshots) -> Self {
+        self.snapshots = snapshots;
+        self
+    }
+
+    fn wait_key(gate: &PendingGate) -> WaitId {
+        WaitId::new(&gate.run, &gate.step, &gate.attempt)
     }
 
     /// Post `why` as the note on `gate`'s open wait, unless it is the note
@@ -208,14 +257,7 @@ impl GateApi {
     /// reason changes; any other failure is tried again next pass.
     pub async fn note_if_changed(&self, gate: &PendingGate, why: &str) -> Result<(), BrokerError> {
         let key = Self::wait_key(gate);
-        let mut note = why.trim().to_string();
-        if note.len() > GATE_NOTE_MAX_BYTES {
-            let mut end = GATE_NOTE_MAX_BYTES;
-            while !note.is_char_boundary(end) {
-                end -= 1;
-            }
-            note.truncate(end);
-        }
+        let note = clip(why, GATE_NOTE_MAX_BYTES);
         if note.is_empty() {
             return Ok(());
         }
@@ -282,42 +324,71 @@ impl GateApi {
             return None;
         }
         last.reused += 1;
+        // The same Application: the view of that read still holds.
+        if let Some(view) = &mut last.view {
+            view.taken_at = now_ms();
+        }
         Some(last.why.clone())
     }
 
-    /// Keep what a full read decided for `gate`: why it waits, or nothing
-    /// when it was answered.
-    fn remember_read(&self, gate: &PendingGate, application: &Application, verdict: &Judgement) {
-        let key = Self::wait_key(gate);
-        let mut last_read = self.last_read.lock().unwrap_or_else(|p| p.into_inner());
-        match verdict {
-            Judgement::Wait { why } => {
-                last_read.insert(
-                    key,
-                    LastRead {
-                        resource_version: application.metadata.resource_version.clone(),
-                        why: why.clone(),
-                        reused: 0,
-                    },
-                );
-            }
-            Judgement::Pass { .. } | Judgement::Fail { .. } => {
-                last_read.remove(&key);
-            }
-        }
+    /// Keep a full read that left `gate` waiting: why, and the view of it.
+    fn remember_wait(
+        &self,
+        gate: &PendingGate,
+        application: &Application,
+        why: &str,
+        view: Option<Value>,
+    ) {
+        self.last_read
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(
+                Self::wait_key(gate),
+                LastRead {
+                    resource_version: application.metadata.resource_version.clone(),
+                    why: why.to_string(),
+                    reused: 0,
+                    view: view.map(Snapshot::now),
+                },
+            );
     }
 
-    /// Forget the notes and reads of waits that are no longer open.
-    fn forget_closed_waits(&self, gates: &[PendingGate]) {
-        let open: std::collections::HashSet<String> = gates.iter().map(Self::wait_key).collect();
+    /// Forget `gate`'s last read once the gate API accepted an answer to
+    /// it. Until then it stays: a refused answer (the wait expired, a
+    /// person rejected it) leaves the wait to close unanswered, and
+    /// `forget_closed_waits` keeps that read's view for the panel. It cannot answer a later pass in place of a read: its
+    /// Application version is older, or it has answered all its passes.
+    fn forget_read(&self, gate: &PendingGate) {
+        self.last_read
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&Self::wait_key(gate));
+    }
+
+    /// Forget the notes and reads of waits that are no longer open. A wait
+    /// with a read here closed without the plugin answering it (it expired,
+    /// a person rejected it, its Run was cancelled): keep its last view for
+    /// the step panel ([`Snapshots::close`]).
+    async fn forget_closed_waits(&self, gates: &[PendingGate]) {
+        let open: std::collections::HashSet<WaitId> = gates.iter().map(Self::wait_key).collect();
         self.noted
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .retain(|k, _| open.contains(k));
+        let mut closed = Vec::new();
         self.last_read
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .retain(|k, _| open.contains(k));
+            .retain(|k, last| {
+                let keep = open.contains(k);
+                if !keep {
+                    closed.push((k.clone(), last.view.take()));
+                }
+                keep
+            });
+        for (id, view) in closed {
+            self.snapshots.close(&id, view).await;
+        }
     }
 
     fn token(&self) -> Result<String, BrokerError> {
@@ -399,7 +470,7 @@ impl GateApi {
             Judgement::Fail { reason } => json!({
                 "attempt": gate.attempt,
                 "passed": false,
-                "reason": reason,
+                "reason": clip(reason, GATE_REASON_MAX_BYTES),
             }),
             Judgement::Wait { .. } => return Ok(()),
         };
@@ -452,24 +523,6 @@ enum Outcome {
     Error(String),
 }
 
-/// The Application an `app` input names: `<name>`, in Argo CD's own
-/// namespace, or `<namespace>/<name>` (apps in any namespace, as the argocd
-/// CLI writes it), read with `?appNamespace=<namespace>`. `None` for
-/// anything else: `.` and `..` survive percent-encoding and a URL resolves
-/// them, so the read would name another path, and a further `/` is in no
-/// name. Neither becomes valid later, so the gate fails at once.
-fn application_ref(app: &str) -> Option<(Option<&str>, &str)> {
-    let (namespace, name) = match app.split_once('/') {
-        Some((ns, name)) => (Some(ns), name),
-        None => (None, app),
-    };
-    let names_nothing = |s: &str| s.is_empty() || s == "." || s == ".." || s.contains('/');
-    if names_nothing(name) || namespace.is_some_and(names_nothing) {
-        return None;
-    }
-    Some((namespace, name))
-}
-
 /// One pass: answer every open `wait-live` wait in `org` that Argo has
 /// decided. A wait for a gate this plugin does not know is left alone.
 ///
@@ -493,7 +546,7 @@ pub async fn resolve_pass(
         .collect()
         .await;
     outcomes.sort_by_key(|(i, _)| *i);
-    api.forget_closed_waits(&gates);
+    api.forget_closed_waits(&gates).await;
     let mut report = PassReport::default();
     for (i, outcome) in outcomes {
         let gate = &gates[i];
@@ -522,6 +575,9 @@ async fn resolve_one(broker: &Broker, api: &GateApi, gate: &PendingGate) -> Outc
         return Outcome::Error("no `app` or `image` input".into());
     };
     let Some((namespace, name)) = application_ref(app) else {
+        // No Application to read, so no view is kept. While the gate is
+        // open the panel says the `app` input is not an Application name;
+        // once this fail is recorded, it says it kept no view.
         let verdict = Judgement::Fail {
             reason: format!("`app` {app:?} is not an Argo CD Application name"),
         };
@@ -539,8 +595,8 @@ async fn resolve_one(broker: &Broker, api: &GateApi, gate: &PendingGate) -> Outc
         Ok(a) => a,
         Err(e) => return Outcome::Error(format!("reading `{app}`: {e}")),
     };
-    let verdict = match api.reuse_wait(gate, &application) {
-        Some(why) => Judgement::Wait { why },
+    let (verdict, managed) = match api.reuse_wait(gate, &application) {
+        Some(why) => (Judgement::Wait { why }, None),
         None => {
             let managed: ManagedResources = match broker
                 .argocd_get(&format!("{path}/managed-resources"), &query)
@@ -550,12 +606,40 @@ async fn resolve_one(broker: &Broker, api: &GateApi, gate: &PendingGate) -> Outc
                 Err(e) => return Outcome::Error(format!("reading `{app}`: {e}")),
             };
             let verdict = judge(&application, &managed, image);
-            api.remember_read(gate, &application, &verdict);
-            verdict
+            if let Judgement::Wait { why } = &verdict {
+                let view =
+                    serde_json::to_value(build_view(&application, &managed, None, image)).ok();
+                api.remember_wait(gate, &application, why, view);
+            }
+            (verdict, Some(managed))
         }
     };
     if let Err(e) = api.answer(gate, &verdict).await {
         return Outcome::Error(format!("answering: {e}"));
+    }
+    if !matches!(verdict, Judgement::Wait { .. }) {
+        api.forget_read(gate);
+    }
+    // A pass or a fail always comes from a read in this pass.
+    if let (Judgement::Pass { .. } | Judgement::Fail { .. }, Some(managed)) = (&verdict, &managed) {
+        let id = GateApi::wait_key(gate);
+        // Kept at once without the Pods, so a panel that asks while the
+        // tree is read already gets the view at resolution; then again with
+        // them.
+        if let Ok(view) = serde_json::to_value(build_view(&application, managed, None, image)) {
+            api.snapshots.put_resolved(&id, view).await;
+        }
+        let tree: Option<ApplicationTree> = broker
+            .argocd_get(&format!("{path}/resource-tree"), &query)
+            .await
+            .inspect_err(|e| tracing::debug!(error = %e, "argocd: resource tree not read"))
+            .ok();
+        if let Some(tree) = tree {
+            let view = build_view(&application, managed, Some(&tree), image);
+            if let Ok(view) = serde_json::to_value(view) {
+                api.snapshots.put_resolved(&id, view).await;
+            }
+        }
     }
     match verdict {
         Judgement::Pass { .. } => Outcome::Released,

@@ -6,9 +6,10 @@
 # the restricted Pod Security profile. .github/workflows/image.yml publishes
 # it as ghcr.io/scarab-ci/plugin-argocd.
 #
-# Distroless, uid 65532, nothing but the binary, libc and CA roots. It writes
-# nothing, so it runs on the read-only root the runtime sets (the only
-# writable mount is the runtime's small /tmp), and it has no shell.
+# Distroless, uid 65532, nothing but the binary, libc and CA roots. It runs on
+# the read-only root the runtime sets and has no shell. It writes only to
+# /data, when the installation has storage mounted there. The step panel's
+# page is built into the binary (src/ui/assets), so `COPY src` carries it.
 #
 #   docker build -t plugin-argocd .
 
