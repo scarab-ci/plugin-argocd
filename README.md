@@ -25,12 +25,31 @@ An org admin installs it like any other plugin:
    ```
 
 3. Bind the `argocd` connection slot to your Argo CD URL with a bearer token,
-   and add the installation to a plugin list.
+   and add the installation to a plugin list. See [What a pipeline author can
+   read](#what-a-pipeline-author-can-read) before you pick the token.
 4. Optional: set the config key `ARGOCD_UI_URL` to the address people open
-   Argo CD at, for the step panel's "Open in Argo CD" link. Scarab opens the
-   link only when its origin is the `argocd` connection's origin.
-5. Optional: give the installation storage. The step panel then keeps what it
-   showed when each gate resolved across restarts of the plugin.
+   Argo CD at, for the step panel's "Open in Argo CD" link. Without it the
+   panel shows no link. Scarab opens a link from a panel only when the
+   link's origin (scheme, host and port) is the origin of the `argocd`
+   connection's URL. If the connection points at an address people do not
+   use, such as an in-cluster Service, the link will not open: leave
+   `ARGOCD_UI_URL` unset. Scarab plans a separate admin-set address for
+   links, which will remove this rule.
+5. Optional: give the installation storage. The step panel then keeps the
+   view of each gate that has ended across restarts of the plugin.
+
+## What a pipeline author can read
+
+The `app` input of `wait-live` is free text. Anyone who can write a
+pipeline that runs in your org can name any Application the Argo CD token
+can read, and the step panel then shows it to everyone who can see that
+Run: its sync and health state, the images of its workloads, its Pod names
+and the messages Argo CD reports for them.
+
+The plugin applies no list of its own. The Argo CD token's project scope is
+the only limit. Use a token of an Argo CD project role (or an account whose
+RBAC policy grants `get` on `applications` in the projects your pipelines
+deploy to), not an admin token.
 
 ## The step panel
 
@@ -45,18 +64,33 @@ answers one question for the person waiting: is my image serving yet?
   images the live Pods run, with one square per Pod.
 - The image lines Argo CD will change, while a sync is due or has failed.
 
-It covers every state of the gate: Argo CD has not seen the new revision,
-syncing, Pods rolling, live, sync failed and degraded. While the gate is
-open it reads Argo CD every 5 s. Once the gate resolved it shows the view the
-plugin kept when it passed or failed the gate, not Argo CD's state now. When
-it cannot reach the plugin or Argo CD, it says so over the last view it had.
-It has no buttons that change anything.
+It covers every state of the rollout: Argo CD has not seen the new
+revision, syncing, Pods rolling, live, sync failed and degraded. It shows a
+failed state only when the gate fails: a Degraded Application that Argo CD
+has not given up on (no progress deadline passed) shows as syncing or
+rolling, and the gate keeps waiting.
+
+While the gate is open the panel reads Argo CD every 5 s. Once the gate has
+passed, failed, expired or been cancelled, it shows a view the plugin kept,
+not Argo CD's state now:
+
+- passed or failed by the plugin: the view it read when it answered the
+  gate;
+- expired, rejected or cancelled: the last view read while the gate was
+  open. That is the panel's last read, or, when nobody had the panel open,
+  the plugin's own last read of the gate, which has no Pods.
+
+Each view belongs to one wait: the Run, the gate step and the attempt. When
+the panel cannot reach the plugin or Argo CD, it says so over the last view
+it had. When Scarab refuses its token, it asks the Run page for a new one
+and keeps what it shows until the new one arrives. It has no buttons that
+change anything.
 
 The plugin serves it on the port Scarab names (`SCARAB_ENDPOINT_PORT`):
 
 - `/ui/step.html`, `/ui/app.js`, `/ui/style.css`: the page, built into the
-  binary. Scarab serves these files without a credential, so **anyone with
-  the installation id can read them**. They hold no data and no secret.
+  binary. Scarab serves these files without a credential, so anyone with
+  the installation id can read them. They hold no data and no secret.
 - `/ui/api/status`: the view of one wait. Scarab calls it with the
   `x-scarab-frame-context` header, which names the Run, the gate step and,
   once the wait is reached, the gate's `app` and `image`. The plugin never
