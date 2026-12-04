@@ -141,8 +141,8 @@ The tests run the plugin against a fake broker and a fake Argo CD, both in
 process: no database and no network calls. The `scarab-plugin`
 dev-dependency (the manifest types and the read-rule matcher Scarab's broker
 uses) is pinned to a Scarab release tag. While the manifest's `ui` field is
-new, it is a path to a local Scarab checkout instead, and CI cannot build it
-until it is a tag again.
+new, it points at Scarab's `feat/framed-plugin-ui` branch (Cargo.lock pins
+the commit), until a release tag has `ui`.
 
 `tests/fixtures/broker_routes.json` lists the broker routes this plugin calls,
 and `tests/broker_routes.rs` checks it calls no others. Scarab keeps a copy at
