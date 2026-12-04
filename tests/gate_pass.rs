@@ -288,8 +288,14 @@ async fn the_plugin_sends_its_own_rotating_token_and_never_the_argo_token() {
             "Bearer broker-token-1",
             "Bearer broker-token-2",
             "Bearer broker-token-2",
+            "Bearer broker-token-2",
         ],
-        "two reads a pass, the second pass after the rotation"
+        "two reads a pass, the second pass after the rotation, then the resource tree for the view kept at release"
+    );
+    assert_eq!(
+        proxied.last().map(|s| s.path.as_str()),
+        Some("/api/v1/applications/web/resource-tree"),
+        "the read after the answer is the resource tree"
     );
     let api = w.fb.lock().api.clone();
     assert!(
@@ -308,7 +314,7 @@ async fn the_plugin_sends_its_own_rotating_token_and_never_the_argo_token() {
     }
     // And the broker's credential is what Argo saw on every read.
     let argo = w.fake.requests();
-    assert_eq!(argo.len(), 4);
+    assert_eq!(argo.len(), 5);
     assert!(argo.iter().all(|r| r.authorized), "{argo:?}");
 }
 
