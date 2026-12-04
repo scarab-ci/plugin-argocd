@@ -88,9 +88,12 @@ change anything.
 
 The plugin serves it on the port Scarab names (`SCARAB_ENDPOINT_PORT`):
 
-- `/ui/step.html`, `/ui/app.js`, `/ui/style.css`: the page, built into the
-  binary. Scarab serves these files without a credential, so anyone with
-  the installation id can read them. They hold no data and no secret.
+- `/ui/step.html`, `/ui/app.js`, `/ui/style.css` and the fonts under
+  `/ui/fonts/`: the page, built into the binary. Scarab serves these files
+  without a credential, so anyone with the installation id can read them.
+  They hold no data and no secret. A frame may load fonts only from its own
+  path, so the plugin serves the Inter and JetBrains Mono files the Scarab
+  web UI uses.
 - `/ui/api/status`: the view of one wait. Scarab calls it with the
   `x-scarab-frame-context` header, which names the Run, the gate step and,
   once the wait is reached, the gate's `app` and `image`. The plugin never
@@ -150,3 +153,10 @@ in the same release.
 ## License
 
 AGPL-3.0-only, as Scarab.
+
+The panel's fonts in `src/ui/assets/fonts/` are not under the AGPL: Inter
+(Copyright 2016 The Inter Project Authors) and JetBrains Mono (Copyright
+2020 The JetBrains Mono Project Authors), both under the SIL Open Font
+License 1.1. The licence texts are beside them, `OFL-Inter.txt` and
+`OFL-JetBrainsMono.txt`. The files are the latin subsets from
+`@fontsource/inter` and `@fontsource/jetbrains-mono` 5.2.8.

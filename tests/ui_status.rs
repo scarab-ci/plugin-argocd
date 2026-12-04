@@ -597,3 +597,29 @@ async fn the_page_is_three_static_files_with_no_inline_script_or_outside_url() {
         StatusCode::NOT_FOUND
     );
 }
+
+#[tokio::test]
+async fn the_page_serves_its_own_fonts_as_woff2() {
+    let w = World::new().await;
+    for (path, len) in [
+        ("/ui/fonts/inter-latin-400-normal.woff2", 23_664),
+        ("/ui/fonts/inter-latin-600-normal.woff2", 24_452),
+        ("/ui/fonts/jetbrains-mono-latin-500-normal.woff2", 21_832),
+    ] {
+        let resp = w
+            .router
+            .clone()
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{path}");
+        assert_eq!(resp.headers()["content-type"], "font/woff2", "{path}");
+        assert_eq!(resp.headers()["cache-control"], "no-cache", "{path}");
+        assert!(resp.headers().contains_key("etag"), "{path}");
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        assert_eq!(body.len(), len, "{path}");
+        assert_eq!(&body[..4], b"wOF2", "{path}");
+    }
+}

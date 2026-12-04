@@ -4,10 +4,11 @@
 //! Core forwards the frame's requests to this server, on the port it names
 //! (`SCARAB_ENDPOINT_PORT`), under `/ui/`:
 //!
-//! - `GET /ui/step.html`, `/ui/app.js`, `/ui/style.css`: the page. The same
-//!   bytes for every viewer and Run, built into the binary; core serves
-//!   them without a credential, so anyone with the installation id can read
-//!   them, and they hold nothing secret.
+//! - `GET /ui/step.html`, `/ui/app.js`, `/ui/style.css` and the fonts
+//!   under `/ui/fonts/` ([`FONTS`]): the page. The same bytes for every
+//!   viewer and Run, built into the binary; core serves them without a
+//!   credential, so anyone with the installation id can read them, and they
+//!   hold nothing secret.
 //! - `GET /ui/api/status`: the view of one wait ([`crate::view`]), for the
 //!   wait core names in the `x-scarab-frame-context` header ([`context`]).
 //!   While the gate is open it is read from Argo CD (through the broker; one
@@ -53,6 +54,25 @@ const MAX_CACHED: usize = 256;
 const STEP_HTML: &str = include_str!("assets/step.html");
 const APP_JS: &str = include_str!("assets/app.js");
 const STYLE_CSS: &str = include_str!("assets/style.css");
+
+/// The fonts of Scarab's text styles, served under `/ui/fonts/`: a frame
+/// may load fonts only from its own path, so the page cannot use the web
+/// UI's. The same files the web UI uses (`@fontsource` 5.2.8, latin);
+/// their licence, the SIL Open Font License 1.1, is beside them.
+pub const FONTS: [(&str, &[u8]); 3] = [
+    (
+        "inter-latin-400-normal.woff2",
+        include_bytes!("assets/fonts/inter-latin-400-normal.woff2"),
+    ),
+    (
+        "inter-latin-600-normal.woff2",
+        include_bytes!("assets/fonts/inter-latin-600-normal.woff2"),
+    ),
+    (
+        "jetbrains-mono-latin-500-normal.woff2",
+        include_bytes!("assets/fonts/jetbrains-mono-latin-500-normal.woff2"),
+    ),
+];
 
 /// What the panel's server shares across requests.
 #[derive(Clone)]
@@ -207,22 +227,23 @@ pub fn router(state: UiState) -> Router {
         .with_state(state)
 }
 
-/// The page's three files, the same for every wait. [`router`] serves
-/// them, and so does the preview (`examples/preview.rs`).
+/// The page's files, the same for every wait. [`router`] serves them, and
+/// so does the preview (`examples/preview.rs`).
 pub fn page_router<S: Clone + Send + Sync + 'static>() -> Router<S> {
-    Router::new()
-        .route(
-            "/ui/step.html",
-            get(|h: HeaderMap| async move { asset(&h, STEP_HTML, "text/html; charset=utf-8") }),
-        )
-        .route(
-            "/ui/app.js",
-            get(|h: HeaderMap| async move { asset(&h, APP_JS, "text/javascript; charset=utf-8") }),
-        )
-        .route(
-            "/ui/style.css",
-            get(|h: HeaderMap| async move { asset(&h, STYLE_CSS, "text/css; charset=utf-8") }),
-        )
+    let text = |body: &'static str, content_type: &'static str| {
+        get(move |h: HeaderMap| async move { asset(&h, body.as_bytes(), content_type) })
+    };
+    let mut router = Router::new()
+        .route("/ui/step.html", text(STEP_HTML, "text/html; charset=utf-8"))
+        .route("/ui/app.js", text(APP_JS, "text/javascript; charset=utf-8"))
+        .route("/ui/style.css", text(STYLE_CSS, "text/css; charset=utf-8"));
+    for (name, body) in FONTS {
+        router = router.route(
+            &format!("/ui/fonts/{name}"),
+            get(move |h: HeaderMap| async move { asset(&h, body, "font/woff2") }),
+        );
+    }
+    router
 }
 
 /// Serve the panel on `port` until `stop` turns true.
@@ -249,16 +270,16 @@ pub async fn serve(
 }
 
 /// A strong ETag of `body`: FNV-1a, 64 bits.
-fn etag(body: &str) -> String {
+fn etag(body: &[u8]) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in body.bytes() {
+    for &b in body {
         h ^= u64::from(b);
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
     format!("\"{h:016x}\"")
 }
 
-fn asset(headers: &HeaderMap, body: &'static str, content_type: &'static str) -> Response {
+fn asset(headers: &HeaderMap, body: &'static [u8], content_type: &'static str) -> Response {
     let tag = etag(body);
     let fresh = headers
         .get(header::IF_NONE_MATCH)
