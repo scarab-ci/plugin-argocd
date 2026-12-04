@@ -14,7 +14,10 @@
 // for this frame's data route. Data comes from `api/status` (relative to the
 // page), with that token as `Authorization: Bearer`. While the gate is open
 // the panel reads it every 5 s; once the gate's state is anything else, it
-// reads the view the plugin kept. It reads and links; it never writes.
+// reads the view the plugin kept. When the plugin has kept none yet (it keeps
+// the view of a wait it did not answer at its next gate pass), the panel
+// reads again after 5 s, 10 s, 20 s and so on, at most every 60 s. It reads
+// and links; it never writes.
 //
 // A 401 means the token was refused: the panel posts scarab:token-refused
 // (at most once per 10 s), keeps what it shows, and reads again when the
@@ -36,6 +39,9 @@
   var refusedAt = 0; // when scarab:token-refused was last posted
   var resolvedTries = 0; // reads of a resolved gate that had no view kept at resolution
   var MAX_RESOLVED_TRIES = 3;
+  var keptTries = 0; // reads in a row of an ended gate that found no kept view
+  var keptDelay = POLL_MS; // how long before the next of those reads
+  var MAX_KEPT_DELAY_MS = 60000;
   var timer = null;
   var seq = 0;
   var root = document.getElementById("root");
@@ -180,7 +186,10 @@
     ctx = m.context;
     applyTheme(ctx.theme);
     var fresh = !prev || prev.token !== ctx.token || gateState(prev) !== gateState(ctx);
-    if (!prev || gateState(prev) !== gateState(ctx)) resolvedTries = 0;
+    if (!prev || gateState(prev) !== gateState(ctx)) {
+      resolvedTries = 0;
+      keptTries = 0;
+    }
     if (fresh || waitingForAccess) load();
     else render();
   });
@@ -199,15 +208,25 @@
 
   // ------------------------------------------------------------ data
 
-  function schedule() {
-    clearTimeout(timer);
-    timer = null;
-    if (waitingForAccess) return;
+  // How long until the next read (ms), or null: not before the next context.
+  function nextRead() {
+    if (waitingForAccess) return null;
     var open = gateState(ctx) === "open";
     // A gate that just resolved: the plugin may still be keeping its view.
     var settling = !open && data && !(data.kept && data.kept.kind === "at_resolution") && resolvedTries < MAX_RESOLVED_TRIES;
     var retry = problem && problem.kind !== "no_snapshot" && problem.kind !== "bad_app";
-    if (open || retry || settling) timer = setTimeout(load, POLL_MS);
+    if (open || retry || settling) return POLL_MS;
+    // An ended gate with no view kept yet: the plugin keeps one at its next
+    // gate pass, so read again, less often each time.
+    if (problem && problem.kind === "no_snapshot") return keptDelay;
+    return null;
+  }
+
+  function schedule() {
+    clearTimeout(timer);
+    timer = null;
+    var next = nextRead();
+    if (next != null) timer = setTimeout(load, next);
   }
 
   function load() {
@@ -259,6 +278,10 @@
         if (body && body.view) data = body;
         problem = body && body.error ? body.error : null;
         if (body && !body.view && !problem) problem = { kind: "plugin_unreachable" };
+        if (problem && problem.kind === "no_snapshot") {
+          keptDelay = Math.min(MAX_KEPT_DELAY_MS, POLL_MS * Math.pow(2, keptTries));
+          keptTries++;
+        } else keptTries = 0;
       });
     }, function () {
       if (mine === seq) problem = { kind: "plugin_unreachable" };
@@ -320,7 +343,8 @@
       title = "Can't reach the plugin.";
       detail = problem.status ? "Scarab answered " + problem.status + "." : "The request did not complete.";
     }
-    var retry = problem.kind === "no_snapshot" || problem.kind === "bad_app" ? "" : " Next try in " + POLL_MS / 1000 + " s.";
+    var next = nextRead();
+    var retry = problem.kind === "bad_app" || next == null ? "" : " Next try in " + Math.round(next / 1000) + " s.";
     var rest = hasData
       ? " Below is what it reported at " + hms(data.observed_at) + ", " + dur(since(data.observed_at)) + " ago."
       : problem.kind === "no_snapshot" || problem.kind === "bad_app" ? "" : " There is nothing to show yet.";
