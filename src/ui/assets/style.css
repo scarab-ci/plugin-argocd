@@ -93,12 +93,15 @@ button.link:hover { text-decoration: underline; }
 .stop.done::before { background: var(--ok); }
 .stop.current::before { background: linear-gradient(90deg, var(--running) 50%, var(--border) 50%); }
 .stop.failed::before { background: var(--danger); }
+.stop:last-child { padding-right: 0; }
 .stop:last-child::before { right: auto; width: 12px; }
 .stop i { position: absolute; top: 0; left: 0; width: 14px; height: 14px; border-radius: 50%; background: var(--emerald-surface); border: 2px solid var(--border); }
 .stop.done i { background: var(--ok); border-color: var(--ok); }
 /* The current stop's ring and a starting Pod's square in the -ink tone the
-   chips use: it holds its contrast on the surface in light and dark. */
-.stop.current i { border-color: var(--running-ink); animation: pulse 1.4s infinite; }
+   chips use, which holds its contrast on the surface in light and dark; the
+   ring has a dot in its centre and the square is half filled, so neither
+   is a thin outline alone. */
+.stop.current i { border-color: var(--running-ink); background: radial-gradient(circle, var(--running-ink) 0 2.5px, var(--emerald-surface) 3px); animation: pulse 1.4s infinite; }
 .stop.failed i { background: var(--danger); border-color: var(--danger); }
 .stop .lb { display: block; font: var(--t-body); }
 .stop.current .lb, .stop.failed .lb { font: var(--t-label); }
@@ -114,7 +117,7 @@ button.link:hover { text-decoration: underline; }
 .sq i { width: 10px; height: 10px; border-radius: 2px; display: block; }
 .sq i.n { background: var(--ok); }
 .sq i.o { border: 1.5px solid var(--warn); }
-.sq i.s { border: 1.5px solid var(--running-ink); animation: pulse 1.4s infinite; }
+.sq i.s { border: 1.5px solid var(--running-ink); background: linear-gradient(to top, var(--running-ink) 50%, transparent 50%); animation: pulse 1.4s infinite; }
 .sq i.x { background: var(--danger); }
 details { margin-top: 16px; }
 summary { cursor: pointer; color: var(--sage); }

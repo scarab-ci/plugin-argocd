@@ -576,7 +576,7 @@
     });
     var n = v.changes.length;
     return h("details", { open: v.phase === "sync_failed" ? "" : null },
-      h("summary", null, "Target vs live ", h("span", { class: "m" }, "·\u00a0", words(where), "\u00a0·\u00a0" + n + (n === 1 ? "\u00a0image" : "\u00a0images"))),
+      h("summary", null, "Target vs live ", h("span", { class: "m" }, "·\u00a0", facts([where, n + (n === 1 ? " image" : " images")]))),
       h("pre", { class: "diff" }, lines));
   }
 
