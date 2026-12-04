@@ -376,7 +376,10 @@ async fn an_application_outside_argos_namespace_is_read_with_app_namespace() {
         [
             "/api/v1/applications/api",
             "/api/v1/applications/api/managed-resources",
+            // Once, when the wait is answered: the step panel's snapshot.
+            "/api/v1/applications/api/resource-tree",
             "/api/v1/applications/web/managed-resources?appNamespace=team-a",
+            "/api/v1/applications/web/resource-tree?appNamespace=team-a",
             "/api/v1/applications/web?appNamespace=team-a",
         ]
     );

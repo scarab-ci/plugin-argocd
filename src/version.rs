@@ -53,7 +53,18 @@ fn pod_spec_path(group: &str, kind: &str) -> Option<&'static [&'static str]> {
 /// A resource's target manifest, if it has one (a resource Argo would
 /// prune has none).
 fn target_manifest(diff: &ResourceDiff) -> Option<Value> {
-    let raw = diff.target_state.as_deref()?.trim();
+    state_manifest(diff, diff.target_state.as_deref(), "targetState")
+}
+
+/// A resource's live object, if it exists in the cluster.
+fn live_manifest(diff: &ResourceDiff) -> Option<Value> {
+    state_manifest(diff, diff.live_state.as_deref(), "liveState")
+}
+
+/// One of a resource's states, which Argo sends as a JSON string: `None`
+/// when empty, `"null"`, or not an object.
+fn state_manifest(diff: &ResourceDiff, raw: Option<&str>, field: &str) -> Option<Value> {
+    let raw = raw?.trim();
     if raw.is_empty() || raw == "null" {
         return None;
     }
@@ -65,7 +76,7 @@ fn target_manifest(diff: &ResourceDiff) -> Option<Value> {
                 kind = %diff.kind,
                 name = %diff.name,
                 error = %e,
-                "argocd: a managed resource's targetState is not JSON; skipped"
+                "argocd: a managed resource's {field} is not JSON; skipped"
             );
             None
         }
@@ -137,6 +148,137 @@ pub fn target_images(resources: &ManagedResources) -> BTreeSet<String> {
         }
     }
     images
+}
+
+/// One container of a [`Workload`]: the image its target manifest names
+/// and the image its live object names, either absent when that side has
+/// no such container.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkloadContainer {
+    pub name: String,
+    /// An init container.
+    pub init: bool,
+    pub target: Option<String>,
+    pub live: Option<String>,
+}
+
+/// A non-hook workload of the Application, with the containers of its pod
+/// template in target and live.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Workload {
+    pub group: String,
+    pub kind: String,
+    pub namespace: String,
+    pub name: String,
+    /// How many Pods it asks for: `spec.replicas` (live, else target, else
+    /// Kubernetes' default 1), a DaemonSet's `desiredNumberScheduled`;
+    /// `None` for a Job, CronJob or Pod.
+    pub replicas: Option<u64>,
+    pub containers: Vec<WorkloadContainer>,
+}
+
+/// The `(name, image)` of each container in `list` of the pod spec at
+/// `path` in `manifest`.
+fn containers_of(manifest: &Value, path: &[&str], list: &str) -> Vec<(String, String)> {
+    let Some(pod_spec) = path.iter().try_fold(manifest, |v, key| v.get(key)) else {
+        return Vec::new();
+    };
+    pod_spec
+        .get(list)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let image = c.get("image")?.as_str()?.trim();
+            let name = c.get("name").and_then(Value::as_str).unwrap_or("");
+            (!image.is_empty()).then(|| (name.to_string(), image.to_string()))
+        })
+        .collect()
+}
+
+/// Every non-hook workload whose target or live object has a pod template,
+/// in the order Argo lists them.
+pub fn workloads(resources: &ManagedResources) -> Vec<Workload> {
+    let mut out = Vec::new();
+    for diff in &resources.items {
+        let target = target_manifest(diff);
+        let live = live_manifest(diff);
+        let Some(any) = target.as_ref().or(live.as_ref()) else {
+            continue;
+        };
+        if is_hook(diff, any) {
+            continue;
+        }
+        let (group, kind) = (
+            group_of(diff, any).to_string(),
+            kind_of(diff, any).to_string(),
+        );
+        let Some(path) = pod_spec_path(&group, &kind) else {
+            continue;
+        };
+        let mut containers: Vec<WorkloadContainer> = Vec::new();
+        for (list, init) in [("initContainers", true), ("containers", false)] {
+            for (name, image) in target.iter().flat_map(|m| containers_of(m, path, list)) {
+                containers.push(WorkloadContainer {
+                    name,
+                    init,
+                    target: Some(image),
+                    live: None,
+                });
+            }
+            for (name, image) in live.iter().flat_map(|m| containers_of(m, path, list)) {
+                match containers
+                    .iter_mut()
+                    .find(|c| c.init == init && c.name == name && c.live.is_none())
+                {
+                    Some(c) => c.live = Some(image),
+                    None => containers.push(WorkloadContainer {
+                        name,
+                        init,
+                        target: None,
+                        live: Some(image),
+                    }),
+                }
+            }
+        }
+        let replicas_at = |m: &Option<Value>, ptr: &str| {
+            m.as_ref()
+                .and_then(|m| m.pointer(ptr))
+                .and_then(Value::as_u64)
+        };
+        let replicas = match (group.as_str(), kind.as_str()) {
+            ("apps", "DaemonSet") => replicas_at(&live, "/status/desiredNumberScheduled"),
+            ("batch", _) | ("", "Pod") => None,
+            _ => Some(
+                replicas_at(&live, "/spec/replicas")
+                    .or_else(|| replicas_at(&target, "/spec/replicas"))
+                    .unwrap_or(1),
+            ),
+        };
+        out.push(Workload {
+            group,
+            kind,
+            namespace: diff.namespace.clone(),
+            name: diff.name.clone(),
+            replicas,
+            containers,
+        });
+    }
+    out
+}
+
+/// The repository of an image reference, normalized as
+/// [`normalize_image`] does, without its tag or digest:
+/// `ghcr.io/acme/web:1.4.2` is `ghcr.io/acme/web`.
+pub fn image_repository(reference: &str) -> String {
+    let normalized = normalize_image(reference);
+    let without_digest = normalized.split('@').next().unwrap_or("");
+    // A `:` after the last `/` starts the tag; one before it is a port.
+    let last_slash = without_digest.rfind('/').map_or(0, |i| i + 1);
+    match without_digest[last_slash..].find(':') {
+        Some(i) => without_digest[..last_slash + i].to_string(),
+        None => without_digest.to_string(),
+    }
 }
 
 /// An image reference in the form Docker resolves it to, so that two

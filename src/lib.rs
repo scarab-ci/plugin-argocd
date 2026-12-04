@@ -11,7 +11,8 @@
 //! ([`assess`]), the rendered image set ([`version`]) and the broker client
 //! ([`broker`]). The process checks it can reach both ([`standby`]) and,
 //! when its installation resolves gates, answers its `wait-live` gates
-//! ([`gates`], ADR-0076 §7).
+//! ([`gates`], ADR-0076 §7), keeping the view of each wait it answers
+//! ([`view`], [`snapshot`]).
 //!
 //! This crate depends on no `scarab-*` crate: what it knows of Scarab is the
 //! broker's HTTP contract.
@@ -21,8 +22,10 @@ pub mod assess;
 pub mod broker;
 pub mod config;
 pub mod gates;
+pub mod snapshot;
 pub mod standby;
 pub mod version;
+pub mod view;
 
 pub use config::Config;
 pub use standby::run;
