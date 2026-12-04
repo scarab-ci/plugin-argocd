@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import vm from "node:vm";
 
 import links from "./links.js";
 
@@ -70,4 +71,21 @@ test("an empty, `.` or `..` segment gives no path", () => {
   assert.equal(appPath({ app_name: "..." }), "/applications/...");
   assert.equal(appPath(null), null);
   assert.equal(appPath(undefined), null);
+});
+
+// In the frame there is no `module`: the script sets `self.argocdLinks`, and
+// step.html must load it before app.js, which reads that global.
+test("the panel reads it as self.argocdLinks, loaded before app.js", () => {
+  const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8");
+  const frame = { self: {} };
+  vm.runInNewContext(read("links.js"), frame);
+  assert.equal(
+    frame.self.argocdLinks.dashboardPath(["dashboard"], view),
+    "/applications/argocd/payments-api",
+  );
+  const html = read("step.html");
+  const first = html.indexOf('<script src="links.js" defer></script>');
+  const app = html.indexOf('<script src="app.js" defer></script>');
+  assert.ok(first !== -1 && app !== -1 && first < app, html);
+  assert.match(read("app.js"), /\bself\.argocdLinks\b/);
 });
