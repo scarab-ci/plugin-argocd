@@ -87,7 +87,8 @@ change anything.
 When an org admin has set the `dashboard` link, the panel's header shows
 "Open in Argo CD". It asks the Run page to open
 `/applications/<namespace>/<name>` (or `/applications/<name>` when Argo CD
-reports no namespace for the Application) under that address. The plugin
+reports no namespace for the Application) under that address. When the
+name or the namespace is `.` or `..`, the panel shows no link. The plugin
 never sees the address: Scarab sends the panel only the names of the links
 that are set.
 
@@ -104,8 +105,8 @@ The panel and the Run page talk over Scarab's frame bridge, each message
 
 The plugin serves it on the port Scarab names (`SCARAB_ENDPOINT_PORT`):
 
-- `/ui/step.html`, `/ui/app.js`, `/ui/style.css` and the fonts under
-  `/ui/fonts/`: the page, built into the binary. Scarab serves these files
+- `/ui/step.html`, `/ui/app.js`, `/ui/links.js`, `/ui/style.css` and the
+  fonts under `/ui/fonts/`: the page, built into the binary. Scarab serves these files
   without a credential, so anyone with the installation id can read them.
   They hold no data and no secret. A frame may load fonts only from its own
   path, so the plugin serves the Inter and JetBrains Mono files the Scarab
@@ -150,11 +151,14 @@ switches for the state, the theme and the width; the query string sets them
 ```sh
 cargo test --all-features
 cargo clippy --all-targets --all-features -- -D warnings
+node --test src/ui/assets/links.test.mjs
 docker build -t plugin-argocd .
 ```
 
 The tests run the plugin against a fake broker and a fake Argo CD, both in
-process: no database and no network calls. The `scarab-plugin`
+process: no database and no network calls. `src/ui/assets/links.js` holds
+the panel's "Open in Argo CD" rule (whether the link shows, and its path);
+`node --test` runs its tests, with no browser. The `scarab-plugin`
 dev-dependency (the manifest types and the read-rule matcher Scarab's broker
 uses) is pinned to a Scarab release tag. While the manifest's `ui` field is
 new, it points at Scarab's `feat/framed-plugin-ui` branch (Cargo.lock pins

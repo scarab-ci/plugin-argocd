@@ -46,14 +46,12 @@ fn the_manifest_declares_the_step_panel_the_plugin_serves() {
 
 #[test]
 fn the_manifest_declares_the_dashboard_link_the_panel_opens() {
-    // Read as JSON: the panel names the slot by this string (`DASHBOARD` in
-    // `src/ui/assets/app.js`), and the admin's bind form starts from the
-    // `argocd` connection's URL.
+    // Read as JSON: the admin's bind form starts from the `argocd`
+    // connection's URL. That the panel names this slot is checked by
+    // `src/ui/assets/links.test.mjs` (`node --test`).
     let manifest: serde_json::Value =
         serde_json::from_str(include_str!("../manifest.json")).unwrap();
     let links = manifest["links"].as_object().expect("a links map");
     assert_eq!(links.keys().collect::<Vec<_>>(), ["dashboard"]);
     assert_eq!(links["dashboard"]["prefill_from_connection"], "argocd");
-    let app_js = include_str!("../src/ui/assets/app.js");
-    assert!(app_js.contains(r#"var DASHBOARD = "dashboard";"#));
 }

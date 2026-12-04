@@ -4,11 +4,11 @@
 //! Core forwards the frame's requests to this server, on the port it names
 //! (`SCARAB_ENDPOINT_PORT`), under `/ui/`:
 //!
-//! - `GET /ui/step.html`, `/ui/app.js`, `/ui/style.css` and the fonts
-//!   under `/ui/fonts/` ([`FONTS`]): the page. The same bytes for every
-//!   viewer and Run, built into the binary; core serves them without a
-//!   credential, so anyone with the installation id can read them, and they
-//!   hold nothing secret.
+//! - `GET /ui/step.html`, `/ui/app.js`, `/ui/links.js`, `/ui/style.css`
+//!   and the fonts under `/ui/fonts/` ([`FONTS`]): the page. The same
+//!   bytes for every viewer and Run, built into the binary; core serves
+//!   them without a credential, so anyone with the installation id can read
+//!   them, and they hold nothing secret.
 //! - `GET /ui/api/status`: the view of one wait ([`crate::view`]), for the
 //!   wait core names in the `x-scarab-frame-context` header ([`context`]).
 //!   While the gate is open it is read from Argo CD (through the broker; one
@@ -53,6 +53,7 @@ const MAX_CACHED: usize = 256;
 
 const STEP_HTML: &str = include_str!("assets/step.html");
 const APP_JS: &str = include_str!("assets/app.js");
+const LINKS_JS: &str = include_str!("assets/links.js");
 const STYLE_CSS: &str = include_str!("assets/style.css");
 
 /// The fonts of Scarab's text styles, served under `/ui/fonts/`: a frame
@@ -216,6 +217,10 @@ pub fn page_router<S: Clone + Send + Sync + 'static>() -> Router<S> {
     let mut router = Router::new()
         .route("/ui/step.html", text(STEP_HTML, "text/html; charset=utf-8"))
         .route("/ui/app.js", text(APP_JS, "text/javascript; charset=utf-8"))
+        .route(
+            "/ui/links.js",
+            text(LINKS_JS, "text/javascript; charset=utf-8"),
+        )
         .route("/ui/style.css", text(STYLE_CSS, "text/css; charset=utf-8"));
     for (name, body) in FONTS {
         router = router.route(
