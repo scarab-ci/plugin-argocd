@@ -58,7 +58,7 @@ pub async fn run(cfg: Config, mut stop: watch::Receiver<bool>) -> Result<(), Str
         .transpose()?
         .map(|api| api.with_snapshots(snapshots.clone()));
     if let Some(port) = cfg.endpoint_port {
-        let state = UiState::new(broker.clone(), snapshots.clone(), cfg.argocd_ui_url.clone());
+        let state = UiState::new(broker.clone(), snapshots.clone());
         let stop = stop.clone();
         // The panel is a view: if it cannot serve, the gates still run.
         tokio::spawn(async move {

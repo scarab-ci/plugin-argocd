@@ -63,9 +63,6 @@
       ]
     }
   ],
-  "config_keys": [
-    "ARGOCD_UI_URL"
-  ],
   "gates": {
     "wait-live": {
       "description": "Pass when Argo CD reports the Application synced, healthy and serving the given image; fail when Argo CD has given up on a sync or rollout that renders that image.",
@@ -99,5 +96,11 @@
       "entry": "step.html",
       "height": 400
     }
-  ]
+  ],
+  "links": {
+    "dashboard": {
+      "description": "The Argo CD web UI, for the step panel's Open in Argo CD link",
+      "prefill_from_connection": "argocd"
+    }
+  }
 }

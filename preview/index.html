@@ -8,9 +8,11 @@
   A stand-in for Scarab's Run page, served by `cargo run --example preview`.
   It mounts the step panel as Scarab does: a sandboxed iframe with an opaque
   origin, `scarab:ready` answered with `scarab:context` (the theme tokens of
-  Scarab's Mono palette and a token that names the preview state), the
-  height the frame asks for, and `scarab:open-link` only to the connection's
-  origin. Query: ?state=progressing&theme=light&width=desktop
+  Scarab's Mono palette, a token that names the preview state, and the
+  bound `dashboard` link), the height the frame asks for, and
+  `scarab:open-link` as the address of the bound link plus the frame's path,
+  only when that stays under the address. It opens nothing; the note under
+  the frame shows the address. Query: ?state=progressing&theme=light&width=desktop
 -->
 <style>
   * { box-sizing: border-box; }
@@ -98,8 +100,21 @@ const TOKENS = {
 };
 // Where each preview state leaves the gate.
 const GATE = { live: "passed", sync_failed: "failed", degraded: "failed" };
-// The Argo CD connection's origin: the only place open-link may go.
-const LINK_ORIGINS = ["https://argocd.example.com"];
+// The link slots an org admin has bound, by name, with their addresses.
+// The frame learns only the names.
+const LINKS = { dashboard: "https://argocd.example.com" };
+
+// Scarab's rule for an open-link path: under the bound address, or null.
+function linkTarget(base, path) {
+  if (typeof path !== "string" || path.length > 2048 || path[0] !== "/" || path.startsWith("//")) return null;
+  if (/[\s\\\u0000-\u001f\u007f]/.test(path)) return null;
+  try {
+    const b = new URL(base), u = new URL(base + path);
+    const under = b.pathname === "/" ? b.origin + "/" : b.href + "/";
+    if (u.origin !== b.origin || u.username || u.password || !u.href.startsWith(under)) return null;
+    return u.href;
+  } catch (_) { return null; }
+}
 
 const q = new URLSearchParams(location.search);
 const ui = { state: q.get("state") || "progressing", theme: q.get("theme") || "light", width: q.get("width") || "desktop" };
@@ -127,6 +142,7 @@ function sendContext() {
       theme: { mode: ui.theme, palette: "mono", tokens: tokens() },
       token: "preview-" + ui.state,
       token_expires_at: Date.now() + 3600 * 1000,
+      links: Object.keys(LINKS),
     },
   }, "*");
 }
@@ -141,10 +157,12 @@ addEventListener("message", (e) => {
     frame.style.height = h + "px";
     document.getElementById("h").textContent = h + " px";
   }
-  if (m.type === "scarab:open-link" && typeof m.url === "string") {
-    let ok = false;
-    try { ok = LINK_ORIGINS.includes(new URL(m.url).origin); } catch (_) {}
-    document.getElementById("note").textContent = ok ? "open-link: " + m.url : "open-link refused: " + m.url;
+  if (m.type === "scarab:open-link") {
+    const base = Object.prototype.hasOwnProperty.call(LINKS, m.link) ? LINKS[m.link] : null;
+    const target = base && linkTarget(base, m.path);
+    document.getElementById("note").textContent = target
+      ? "open-link: " + target
+      : "open-link refused: " + m.link + " " + m.path;
   }
 });
 frame.addEventListener("load", sendContext);

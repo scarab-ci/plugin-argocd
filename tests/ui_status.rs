@@ -41,10 +41,6 @@ struct World {
 
 impl World {
     async fn new() -> Self {
-        Self::with_argocd_ui_url(Some("https://argocd.example.com".into())).await
-    }
-
-    async fn with_argocd_ui_url(argocd_ui_url: Option<String>) -> Self {
         let fake = FakeArgo::new(Some(ARGO_TOKEN.into()));
         let (base, fb) = FakeBroker::start(&fake).await;
         let broker = Broker::new(
@@ -55,7 +51,7 @@ impl World {
         .unwrap();
         let snapshots = Snapshots::new(None);
         // Every request reads Argo CD: the tests change it between them.
-        let state = UiState::new(broker.clone(), snapshots.clone(), argocd_ui_url)
+        let state = UiState::new(broker.clone(), snapshots.clone())
             .with_view_cache(Duration::ZERO);
         Self {
             fake,
@@ -260,10 +256,11 @@ async fn an_open_gate_answers_where_the_image_is_in_each_state() {
         assert_eq!(v["phase"], phase, "{body}");
         assert_eq!(body["error"], Value::Null, "{phase}");
         assert_eq!(body["kept"], Value::Null, "{phase}");
-        assert_eq!(
-            body["argocd_url"],
-            "https://argocd.example.com/applications/argocd/payments-api"
-        );
+        // The panel builds its "Open in Argo CD" path from these; the
+        // address it goes under is the admin's, and never in the body.
+        assert_eq!(v["app_namespace"], "argocd");
+        assert_eq!(v["app_name"], "payments-api");
+        assert!(body.get("argocd_url").is_none(), "{body}");
         let stops: Vec<&str> = v["stops"]
             .as_array()
             .unwrap()
@@ -501,17 +498,6 @@ async fn a_refused_answer_keeps_the_last_read_that_left_the_wait_open() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["kept"]["kind"], "last_seen", "{body}");
     assert_eq!(body["view"]["phase"], "waiting", "{body}");
-}
-
-#[tokio::test]
-async fn no_argocd_ui_url_means_no_link() {
-    let w = World::with_argocd_ui_url(None).await;
-    let (_, live) = each_state().remove(3);
-    w.fake.put_app("argocd", "payments-api", live);
-    let (status, body) = w.status("open").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["view"]["phase"], "live");
-    assert_eq!(body["argocd_url"], Value::Null, "{body}");
 }
 
 #[tokio::test]

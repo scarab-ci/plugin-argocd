@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 use scarab_plugin_argocd::argo::{Application, ApplicationTree, ManagedResources};
 use scarab_plugin_argocd::snapshot::{now_ms, Kept};
 use scarab_plugin_argocd::ui::context::Wait;
-use scarab_plugin_argocd::ui::{argocd_link, page_router, StatusBody};
+use scarab_plugin_argocd::ui::{page_router, StatusBody};
 use scarab_plugin_argocd::view::build_view;
 
 const INDEX: &str = include_str!("../preview/index.html");
@@ -129,7 +129,6 @@ async fn status(headers: HeaderMap) -> Response {
     };
     let body = StatusBody {
         wait: &wait,
-        argocd_url: argocd_link(Some("https://argocd.example.com"), &view),
         view: Some(&view),
         observed_at: Some(if resolved { now - 2_000 } else { now }),
         kept: resolved.then_some((Kept::AtResolution, now - 2_000)),
