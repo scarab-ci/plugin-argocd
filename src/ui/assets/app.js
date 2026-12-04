@@ -90,10 +90,14 @@
     return d.getHours() + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
   }
 
+  // A duration, "2m 08s", with a no-break space so it never splits.
   function dur(seconds) {
     var s = Math.max(0, Math.round(seconds));
-    return s < 60 ? s + "s" : Math.floor(s / 60) + "m " + pad(s % 60) + "s";
+    return s < 60 ? s + "s" : Math.floor(s / 60) + "m\u00a0" + pad(s % 60) + "s";
   }
+
+  // "2m 08s ago", on one line.
+  function ago(seconds) { return dur(seconds) + "\u00a0ago"; }
 
   // Seconds from `t` to `until` (Unix ms), or to now without one.
   function since(t, until) {
@@ -121,6 +125,22 @@
     if (!ref) return "";
     var c = cut(ref), tail = ref.slice(c);
     return ref.lastIndexOf("@") >= 0 && tail.length > 19 ? tail.slice(0, 19) + "…" : tail;
+  }
+
+  // Text whose words with a "-" or "/" (image references, Pod and hook
+  // names) never break at a hyphen: each path segment stays whole, and the
+  // line breaks only after a "/", or inside a segment wider than the line.
+  function words(text) {
+    if (text == null || text === "") return null;
+    return String(text).split(/( +)/).map(function (w) {
+      if (!/[-\/]/.test(w)) return w;
+      var segs = [], from = 0;
+      for (var i = 0; i < w.length; i++) {
+        if (w[i] === "/") { segs.push(w.slice(from, i + 1)); from = i + 1; }
+      }
+      if (from < w.length) segs.push(w.slice(from));
+      return segs.map(function (seg, i) { return [i ? h("wbr") : null, h("span", { class: "nb" }, seg)]; });
+    });
   }
 
   // An image reference: the registry and path shrink first, the tag never.
@@ -152,7 +172,7 @@
   function before(t, clock) {
     var s = since(t, clock.at);
     if (s == null) return null;
-    return dur(s) + (clock.past ? " before " + hms(clock.at) : " ago");
+    return clock.past ? dur(s) + " before " + hms(clock.at) : ago(s);
   }
 
   // How the gate ended, after "when the gate" / "before the gate".
@@ -304,7 +324,7 @@
       ? h("button", { class: "link", type: "button", "data-url": body.argocd_url }, "Open in Argo CD ↗")
       : null;
     return h("div", { class: "fh" },
-      h("div", { class: "l" }, h("span", { class: "lb" }, "Argo CD"), h("span", { class: "m" }, body.app)),
+      h("div", { class: "l" }, h("span", { class: "lb" }, "Argo CD"), h("span", { class: "m" }, words(body.app))),
       h("div", { class: "r" }, chip(v.sync, old), chip(v.health, old), link));
   }
 
@@ -317,8 +337,8 @@
     } else if (body.kept) {
       when = "as of " + hms(body.kept.taken_at) + ", the last read before the gate " + ended(body.gate.state);
     } else {
-      var ago = since(body.observed_at);
-      when = ago == null ? "" : "updated " + dur(ago) + " ago";
+      var age = since(body.observed_at);
+      when = age == null ? "" : "updated " + ago(age);
     }
     return h("div", { class: "sub" }, h("span", null, rev), when ? h("span", null, when) : null);
   }
@@ -346,7 +366,7 @@
     var next = nextRead();
     var retry = problem.kind === "bad_app" || next == null ? "" : " Next try in " + Math.round(next / 1000) + " s.";
     var rest = hasData
-      ? " Below is what it reported at " + hms(data.observed_at) + ", " + dur(since(data.observed_at)) + " ago."
+      ? " Below is what it reported at " + hms(data.observed_at) + ", " + ago(since(data.observed_at)) + "."
       : problem.kind === "no_snapshot" || problem.kind === "bad_app" ? "" : " There is nothing to show yet.";
     return h("div", { class: "stale" }, h("b", null, title), " " + detail + rest + retry);
   }
@@ -354,7 +374,7 @@
   function failure(v) {
     if (!v.failure) return null;
     return h("div", { class: "msg" }, h("span", { class: "lb" }, v.failure.title),
-      v.failure.lines.map(function (l) { return h("span", { class: "m" }, l); }));
+      v.failure.lines.map(function (l) { return h("span", { class: "m" }, words(l)); }));
   }
 
   function oldTags(v) { return list(v.pods.other_images.map(tagOf)) || "another image"; }
@@ -417,7 +437,7 @@
         lines = [tag + " is on " + p.ready + " of " + p.desired + " ready Pods.", (cannot + rest).trim()];
       }
     }
-    return [h("div", { class: "head" }, lines[0]), lines[1] ? h("div", { class: "sg" }, lines[1]) : null];
+    return [h("div", { class: "head" }, words(lines[0])), lines[1] ? h("div", { class: "sg" }, words(lines[1])) : null];
   }
 
   function tracker(body) {
@@ -426,7 +446,7 @@
     if (v.stops[0] === "done") d[0] = short(v.revision);
     else if (v.stops[0] === "current") {
       var checked = since(v.reconciled_at, clock.at);
-      d[0] = "not yet" + (checked == null ? "" : clock.past ? " · checked at " + hms(v.reconciled_at) : " · checked " + dur(checked) + " ago");
+      d[0] = "not yet" + (checked == null ? "" : clock.past ? " · checked at " + hms(v.reconciled_at) : " · checked " + ago(checked));
     }
     if (v.stops[1] === "current") {
       var ran = (clock.past ? "ran " : "") + dur(since(op.started_at, clock.at) || 0);
@@ -440,7 +460,7 @@
     }
     if (v.stops[3] === "done") d[3] = "Synced + Healthy" + (op.finished_at ? " · " + hms(op.finished_at) : "");
     return h("div", { class: "trk" }, STOPS.map(function (name, i) {
-      return h("div", { class: "stop " + v.stops[i] }, h("i"), h("span", { class: "lb" }, name), h("span", { class: "d" }, d[i]));
+      return h("div", { class: "stop " + v.stops[i] }, h("i"), h("span", { class: "lb" }, name), h("span", { class: "d" }, words(d[i])));
     }));
   }
 
@@ -458,12 +478,12 @@
     var parts = c.live.map(function (l) {
       var n = l.ready + l.starting + l.failing;
       var name = l.image ? tagOf(l.image) : "another image";
-      if (!c.requested || single) return [n + " × ", h("span", { class: "m" }, name)];
-      if (l.starting === 0 && l.failing === 0) return [n + " on ", h("span", { class: "m" }, name)];
+      if (!c.requested || single) return [n + " × ", h("span", { class: "m" }, words(name))];
+      if (l.starting === 0 && l.failing === 0) return [n + " on ", h("span", { class: "m" }, words(name))];
       var extra = [];
       if (l.starting) extra.push(l.starting + " starting");
       if (l.failing) extra.push(l.failing + " cannot run it");
-      return [l.ready + " on ", h("span", { class: "m" }, name), extra.length ? ", " + extra.join(", ") : ""];
+      return [l.ready + " on ", h("span", { class: "m" }, words(name)), extra.length ? ", " + extra.join(", ") : ""];
     });
     var out = [];
     parts.forEach(function (p, i) { if (i) out.push(" · "); out.push(p); });
@@ -481,7 +501,7 @@
       var mine = c.target && c.target === v.image;
       var target = c.target
         ? [img(c.target, c.requested ? (mine ? "new" : "old") : ""),
-           c.requested && !mine ? h("span", { class: "dim" }, "not yours yet: you asked for " + tagOf(v.image)) : null]
+           c.requested && !mine ? h("span", { class: "dim" }, words("not yours yet: you asked for " + tagOf(v.image))) : null]
         : h("span", { class: "dim" }, "not in git");
       cells.push(h("div", { class: "c0 m" + (i === 0 ? " first" : "") }, c.name, many ? h("span", { class: "w" }, c.workload) : null));
       cells.push(h("div", { class: "c1" }, target));
@@ -500,9 +520,9 @@
     var where = list(v.changes.map(function (c) { return c.workload; }).filter(function (w, i, a) { return a.indexOf(w) === i; }));
     var lines = [];
     v.changes.forEach(function (c) {
-      lines.push(h("span", { class: "ctx" }, "  - name: " + c.container + "\n"));
-      if (c.live) lines.push(h("span", { class: "del" }, "-   image: " + c.live + "\n"));
-      lines.push(h("span", { class: "add" }, "+   image: " + c.target + "\n"));
+      lines.push(h("span", { class: "ctx" }, "  - name: ", words(c.container), "\n"));
+      if (c.live) lines.push(h("span", { class: "del" }, "-   image: ", words(c.live), "\n"));
+      lines.push(h("span", { class: "add" }, "+   image: ", words(c.target), "\n"));
     });
     var n = v.changes.length;
     return h("details", { open: v.phase === "sync_failed" ? "" : null },
