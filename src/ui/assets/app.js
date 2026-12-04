@@ -14,13 +14,16 @@
 // for this frame's data route and `links`, the names of the link slots an
 // org admin has bound. When `dashboard` is among them the panel shows
 // "Open in Argo CD", which asks the Run page to open the Application's
-// path under the address the admin set; the panel never sees that address. Data comes from `api/status` (relative to the
-// page), with that token as `Authorization: Bearer`. While the gate is open
-// the panel reads it every 5 s; once the gate's state is anything else, it
-// reads the view the plugin kept. When the plugin has kept none yet (it keeps
-// the view of a wait it did not answer at its next gate pass), the panel
-// reads again after 5 s, 10 s, 20 s and so on, at most every 60 s. It reads
-// and links; it never writes.
+// path under the address the admin set; the panel never sees that
+// address.
+//
+// Data comes from `api/status` (relative to the page), with that token as
+// `Authorization: Bearer`. While the gate is open the panel reads it every
+// 5 s; once the gate's state is anything else, it reads the view the
+// plugin kept. When the plugin has kept none yet (it keeps the view of a
+// wait it did not answer at its next gate pass), the panel reads again
+// after 5 s, 10 s, 20 s and so on, at most every 60 s. It reads and links;
+// it never writes.
 //
 // A 401 means the token was refused: the panel posts scarab:token-refused
 // (at most once per 10 s), keeps what it shows, and reads again when the
