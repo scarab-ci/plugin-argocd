@@ -64,9 +64,7 @@ sha2 = { version = "0.10" }
 # so the fake applies `manifest.json` as core does. Test-only: none of these
 # is linked into the plugin binary.
 #
-# TEMPORARY: core's framed-UI branch, the first `scarab-plugin` with the
-# manifest's `ui` field (Cargo.lock pins its commit). Put it back to the
-# release tag that ships `ui` before this merges.
-scarab-plugin = { git = "https://github.com/thulasi-ram/scarab-ci", branch = "feat/framed-plugin-ui" }
+# Scarab v0.13.0, the first release whose manifest has `ui` and `links`.
+scarab-plugin = { git = "https://github.com/thulasi-ram/scarab-ci", tag = "v0.13.0" }
 axum = { version = "0.8", features = ["json"] }
 tower = { version = "0.5", features = ["util"] }

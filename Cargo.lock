@@ -1400,8 +1400,8 @@ dependencies = [
 
 [[package]]
 name = "scarab-forge"
-version = "0.12.0"
-source = "git+https://github.com/thulasi-ram/scarab-ci?branch=feat%2Fframed-plugin-ui#465625452e3f5baa3b0597293ac4b3d6052eadcd"
+version = "0.13.0"
+source = "git+https://github.com/thulasi-ram/scarab-ci?tag=v0.13.0#66d954e8d42a60f5c80cd9f6cfa2f2159eab11e9"
 dependencies = [
  "async-trait",
  "serde",
@@ -1411,8 +1411,8 @@ dependencies = [
 
 [[package]]
 name = "scarab-pipeline"
-version = "0.12.0"
-source = "git+https://github.com/thulasi-ram/scarab-ci?branch=feat%2Fframed-plugin-ui#465625452e3f5baa3b0597293ac4b3d6052eadcd"
+version = "0.13.0"
+source = "git+https://github.com/thulasi-ram/scarab-ci?tag=v0.13.0#66d954e8d42a60f5c80cd9f6cfa2f2159eab11e9"
 dependencies = [
  "cel",
  "chrono",
@@ -1425,8 +1425,8 @@ dependencies = [
 
 [[package]]
 name = "scarab-plugin"
-version = "0.12.0"
-source = "git+https://github.com/thulasi-ram/scarab-ci?branch=feat%2Fframed-plugin-ui#465625452e3f5baa3b0597293ac4b3d6052eadcd"
+version = "0.13.0"
+source = "git+https://github.com/thulasi-ram/scarab-ci?tag=v0.13.0#66d954e8d42a60f5c80cd9f6cfa2f2159eab11e9"
 dependencies = [
  "async-trait",
  "scarab-pipeline",
@@ -1456,8 +1456,8 @@ dependencies = [
 
 [[package]]
 name = "scarab-project"
-version = "0.12.0"
-source = "git+https://github.com/thulasi-ram/scarab-ci?branch=feat%2Fframed-plugin-ui#465625452e3f5baa3b0597293ac4b3d6052eadcd"
+version = "0.13.0"
+source = "git+https://github.com/thulasi-ram/scarab-ci?tag=v0.13.0#66d954e8d42a60f5c80cd9f6cfa2f2159eab11e9"
 dependencies = [
  "async-trait",
  "scarab-forge",
