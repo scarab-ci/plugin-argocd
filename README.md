@@ -27,14 +27,12 @@ An org admin installs it like any other plugin:
 3. Bind the `argocd` connection slot to your Argo CD URL with a bearer token,
    and add the installation to a plugin list. See [What a pipeline author can
    read](#what-a-pipeline-author-can-read) before you pick the token.
-4. Optional: set the config key `ARGOCD_UI_URL` to the address people open
-   Argo CD at, for the step panel's "Open in Argo CD" link. Without it the
-   panel shows no link. Scarab opens a link from a panel only when the
-   link's origin (scheme, host and port) is the origin of the `argocd`
-   connection's URL. If the connection points at an address people do not
-   use, such as an in-cluster Service, the link will not open: leave
-   `ARGOCD_UI_URL` unset. Scarab plans a separate admin-set address for
-   links, which will remove this rule.
+4. Optional: on the plugin's page in Scarab, set the URL of the `dashboard`
+   link to the address people open Argo CD at. The step panel then shows
+   "Open in Argo CD". The form starts with the `argocd` connection's URL,
+   which works only if people open Argo CD at that address; if the
+   connection points at an in-cluster Service, replace it. Without the link
+   the panel shows no "Open in Argo CD".
 5. Optional: give the installation storage. The step panel then keeps the
    view of each gate that has ended across restarts of the plugin.
 
@@ -85,6 +83,24 @@ the panel cannot reach the plugin or Argo CD, it says so over the last view
 it had. When Scarab refuses its token, it asks the Run page for a new one
 and keeps what it shows until the new one arrives. It has no buttons that
 change anything.
+
+When an org admin has set the `dashboard` link, the panel's header shows
+"Open in Argo CD". It asks the Run page to open
+`/applications/<namespace>/<name>` (or `/applications/<name>` when Argo CD
+reports no namespace for the Application) under that address. The plugin
+never sees the address: Scarab sends the panel only the names of the links
+that are set.
+
+The panel and the Run page talk over Scarab's frame bridge, each message
+`{type, v: 1, …}`:
+
+| Message | From | What it does |
+|---|---|---|
+| `scarab:ready` | panel | asks for the context |
+| `scarab:context` | Run page | the theme, the step's gate state, the frame token, and `links`: the names of the links an admin has set |
+| `scarab:resize` | panel | the panel's height |
+| `scarab:open-link` | panel | `{link: "dashboard", path: "/applications/…"}`: asks the Run page to open the path under the `dashboard` link's address |
+| `scarab:token-refused` | panel | `/ui/api/status` answered 401; sent at most once in 10 s, and the panel waits for the next `scarab:context` |
 
 The plugin serves it on the port Scarab names (`SCARAB_ENDPOINT_PORT`):
 
