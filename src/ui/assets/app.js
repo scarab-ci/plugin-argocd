@@ -379,11 +379,20 @@
 
   function oldTags(v) { return list(v.pods.other_images.map(tagOf)) || "another image"; }
 
+  function podCount(n) { return n + (n === 1 ? " Pod" : " Pods"); }
+
+  // "<tag> is ready on 3 of 5 replicas.": the count is of the replicas the
+  // workloads ask for. During a rollout there can be more Pods than that
+  // (the new ones start before the old ones stop), and the squares show
+  // every Pod.
+  function readyOf(tag, p) { return tag + " is ready on " + p.ready + " of " + p.desired + (p.desired === 1 ? " replica." : " replicas."); }
+
   function headline(body) {
     var v = body.view, p = v.pods, tag = tagOf(v.image), op = v.operation || {};
     var clock = clockOf(body), has = clock.past ? " had run for " : " has run for ";
+    var onImage = p.ready + p.starting + p.failing;
     var rest = p.other > 0
-      ? (p.ready === 0 ? "All " + p.other + " Pods still run " + oldTags(v) + "." : "The rest still run " + oldTags(v) + ".")
+      ? (onImage === 0 ? "All " : "") + podCount(p.other) + " still run " + oldTags(v) + "."
       : "";
     var lines;
     switch (v.phase) {
@@ -418,13 +427,13 @@
           ? " Argo CD reports Degraded and has not given up, so the gate keeps waiting."
           : "";
         lines = v.pods_known
-          ? [tag + " is on " + p.ready + " of " + p.desired + " Pods.", (rest + started + degraded).trim()]
+          ? [readyOf(tag, p), (rest + started + degraded).trim()]
           : [tag + " is applied and rolling out.", "Argo CD did not return its resource tree, so the Pods are not counted." + started + degraded];
         break;
       }
       case "live": {
         var took = between(op.started_at, op.finished_at);
-        lines = [v.pods_known ? tag + " is on " + p.ready + " of " + p.desired + " Pods." : tag + " is live.",
+        lines = [v.pods_known ? readyOf(tag, p) : tag + " is live.",
           "Synced and Healthy at " + short(v.revision) + "." + (took != null ? " The sync took " + dur(took) + "." : "")];
         break;
       }
@@ -433,8 +442,8 @@
           (v.applied ? "" : "Its manifests were not applied. ") + rest];
         break;
       default: {
-        var cannot = p.failing > 0 ? p.failing + " new Pods cannot run it. " : "";
-        lines = [tag + " is on " + p.ready + " of " + p.desired + " ready Pods.", (cannot + rest).trim()];
+        var cannot = p.failing > 0 ? p.failing + (p.failing === 1 ? " new Pod cannot" : " new Pods cannot") + " run it. " : "";
+        lines = [readyOf(tag, p), (cannot + rest).trim()];
       }
     }
     return [h("div", { class: "head" }, words(lines[0])), lines[1] ? h("div", { class: "sg" }, words(lines[1])) : null];
@@ -456,7 +465,7 @@
     } else if (v.stops[1] === "failed") d[1] = v.phase === "sync_failed" ? "sync failed" : "not applied";
     else if (v.stops[1] === "done" && op.started_at) d[1] = hms(op.started_at);
     if (v.stops[2] !== "todo" && v.pods_known) {
-      d[2] = p.ready + " of " + p.desired + " Pods" + (p.failing ? " · " + p.failing + " cannot run" : "");
+      d[2] = p.ready + " of " + p.desired + " replicas ready" + (p.failing ? " · " + p.failing + " cannot run" : "");
     }
     if (v.stops[3] === "done") d[3] = "Synced + Healthy" + (op.finished_at ? " · " + hms(op.finished_at) : "");
     return h("div", { class: "trk" }, STOPS.map(function (name, i) {
