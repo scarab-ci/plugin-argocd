@@ -13,8 +13,10 @@
 //!
 //! Every list and message is bounded ([`MAX_PODS`], [`MAX_CONTAINERS`],
 //! [`MAX_IMAGES`], [`MAX_CHANGES`], [`HISTORY`]; messages are cut to one
-//! line of at most 512 characters), so a view stays small whatever Argo CD
-//! returns.
+//! line of at most 512 characters; image references, revisions and the
+//! names of Pods, containers, workloads and hooks to [`MAX_NAME_BYTES`]),
+//! so a view stays small whatever Argo CD returns. They are cut only as
+//! they go into the view, after every comparison.
 //!
 //! The four stops of the tracker:
 //!
@@ -33,7 +35,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::Serialize;
 
 use crate::argo::{Application, ApplicationTree, ManagedResources, ResourceNode};
-use crate::assess::{assess, clean_label, sync_gave_up, Status};
+use crate::assess::{assess, clean_label, clip, sync_gave_up, Status};
 use crate::version::{image_repository, normalize_image, target_images, workloads, Workload};
 
 /// The most Pods a view lists one by one; the counts cover all of them.
@@ -47,6 +49,13 @@ pub const MAX_CONTAINERS: usize = 30;
 /// The most images each image list holds (`rendered_instead`,
 /// `other_images`, a container's live images).
 pub const MAX_IMAGES: usize = 10;
+/// The longest image reference, revision or name a view holds, in bytes.
+pub const MAX_NAME_BYTES: usize = 512;
+
+/// `text` as a view holds it: at most [`MAX_NAME_BYTES`].
+fn cap(text: &str) -> String {
+    clip(text, MAX_NAME_BYTES)
+}
 
 /// Where the wait is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -222,7 +231,7 @@ fn same_image(a: &str, b: &str) -> bool {
 }
 
 fn workload_label(w: &Workload) -> String {
-    format!("{}/{}", w.kind, w.name)
+    cap(&format!("{}/{}", w.kind, w.name))
 }
 
 fn pod_state(node: &ResourceNode) -> PodState {
@@ -401,11 +410,11 @@ pub fn build_view(
                     (true, PodState::Failing) => counts.failing += 1,
                     (false, _) => {
                         counts.other += 1;
-                        if let Some(img) = pod_image(pod, &repository) {
+                        if let Some(img) = pod_image(pod, &repository).map(cap) {
                             if counts.other_images.len() < MAX_IMAGES
-                                && !counts.other_images.iter().any(|o| o == img)
+                                && !counts.other_images.contains(&img)
                             {
-                                counts.other_images.push(img.to_string());
+                                counts.other_images.push(img);
                             }
                         }
                     }
@@ -413,7 +422,7 @@ pub fn build_view(
             }
             if pod_list.len() < MAX_PODS {
                 pod_list.push(PodView {
-                    name: pod.name.clone(),
+                    name: cap(&pod.name),
                     on_image,
                     state,
                     reason: (state != PodState::Ready)
@@ -456,10 +465,13 @@ pub fn build_view(
                 )
             });
             live.truncate(MAX_IMAGES);
+            for l in &mut live {
+                l.image = l.image.as_deref().map(cap);
+            }
             containers.push(ContainerView {
                 workload: workload_label(w),
-                name: c.name.clone(),
-                target: c.target.clone(),
+                name: cap(&c.name),
+                target: c.target.as_deref().map(cap),
                 requested: c
                     .target
                     .as_deref()
@@ -477,9 +489,9 @@ pub fn build_view(
                 let unchanged = c.live.as_deref().is_some_and(|l| same_image(l, &target));
                 (!unchanged).then(|| ImageChange {
                     workload: workload_label(w),
-                    container: c.name.clone(),
-                    live: c.live.clone(),
-                    target,
+                    container: cap(&c.name),
+                    live: c.live.as_deref().map(cap),
+                    target: cap(&target),
                 })
             })
         })
@@ -493,7 +505,8 @@ pub fn build_view(
             .iter()
             .filter(|i| image_repository(i) == repository)
             .take(MAX_IMAGES)
-            .cloned()
+            .map(String::as_str)
+            .map(cap)
             .collect()
     };
 
@@ -559,9 +572,9 @@ pub fn build_view(
                     && r.hook_phase.as_deref() == Some("Running")
             })
             .map(|r| HookView {
-                hook_type: r.hook_type.clone().unwrap_or_default(),
-                kind: r.kind.clone(),
-                name: r.name.clone(),
+                hook_type: cap(r.hook_type.as_deref().unwrap_or_default()),
+                kind: cap(&r.kind),
+                name: cap(&r.name),
                 message: message(r.message.as_deref()),
             }),
     });
@@ -573,7 +586,7 @@ pub fn build_view(
         .rev()
         .filter_map(|h| {
             Some(SyncTimes {
-                revision: h.revision.clone(),
+                revision: h.revision.as_deref().map(cap),
                 started_at: h.deploy_started_at.clone()?,
                 deployed_at: h.deployed_at.clone()?,
             })
@@ -585,16 +598,16 @@ pub fn build_view(
     View {
         app_namespace: app.metadata.namespace.clone(),
         app_name: app.metadata.name.clone(),
-        image: image.to_string(),
+        image: cap(image),
         phase,
         stops,
         label: a.label,
         sync: sync.status.clone(),
         health: app.status.health.status.clone(),
-        revision: match sync.revision.as_deref().filter(|r| !r.is_empty()) {
+        revision: cap(&match sync.revision.as_deref().filter(|r| !r.is_empty()) {
             Some(r) => r.to_string(),
             None => sync.revisions.join(","),
-        },
+        }),
         reconciled_at: app.status.reconciled_at.clone(),
         operation,
         rendered,
@@ -607,5 +620,91 @@ pub fn build_view(
         failure,
         history,
         pods_known: tree.is_some(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn long_image_references_revisions_and_names_are_cut_after_they_are_compared() {
+        let long = "x".repeat(4000);
+        let image = format!("registry.example.com/api:new-{long}");
+        let old = format!("registry.example.com/api:old-{long}");
+        let revision = format!("r{long}");
+        let hook = format!("migrate-{long}");
+        let pod = format!("api-{long}");
+        let deployment = |img: &str| {
+            json!({
+                "apiVersion": "apps/v1", "kind": "Deployment",
+                "metadata": { "name": "api", "namespace": "web" },
+                "spec": { "replicas": 1, "template": { "spec": { "containers": [
+                    { "name": "api", "image": img }
+                ] } } }
+            })
+        };
+        let app: Application = serde_json::from_value(json!({
+            "metadata": { "name": "api", "namespace": "argocd" },
+            "spec": { "project": "default" },
+            "status": {
+                "sync": { "status": "OutOfSync", "revision": revision },
+                "health": { "status": "Healthy" },
+                "operationState": {
+                    "phase": "Running",
+                    "operation": { "sync": { "revision": revision } },
+                    "syncResult": { "revision": revision, "resources": [
+                        { "group": "batch", "kind": "Job", "namespace": "web", "name": hook,
+                          "hookType": "PreSync", "hookPhase": "Running", "status": "Synced" }
+                    ] }
+                },
+                "history": [{ "revision": revision,
+                              "deployStartedAt": "2026-01-01T00:00:00Z",
+                              "deployedAt": "2026-01-01T00:01:00Z" }]
+            }
+        }))
+        .unwrap();
+        let managed: ManagedResources = serde_json::from_value(json!({ "items": [{
+            "group": "apps", "kind": "Deployment", "namespace": "web", "name": "api",
+            "targetState": deployment(&image).to_string(),
+            "liveState": deployment(&old).to_string()
+        }] }))
+        .unwrap();
+        let tree: ApplicationTree = serde_json::from_value(json!({ "nodes": [
+            { "group": "apps", "kind": "Deployment", "namespace": "web", "name": "api", "uid": "d" },
+            { "group": "apps", "kind": "ReplicaSet", "namespace": "web", "name": "api-1", "uid": "rs",
+              "parentRefs": [{ "group": "apps", "kind": "Deployment", "namespace": "web", "name": "api", "uid": "d" }] },
+            { "group": "", "kind": "Pod", "namespace": "web", "name": pod, "uid": "p",
+              "parentRefs": [{ "group": "apps", "kind": "ReplicaSet", "namespace": "web", "name": "api-1", "uid": "rs" }],
+              "images": [old], "health": { "status": "Healthy" } }
+        ] }))
+        .unwrap();
+
+        let v = build_view(&app, &managed, Some(&tree), &image);
+        // Compared in full: the manifests render the image, the Pod runs
+        // another one.
+        assert!(v.rendered);
+        assert_eq!(v.phase, Phase::Syncing);
+        assert_eq!((v.pods.ready, v.pods.other), (0, 1));
+
+        let short = |s: &str| s.len() <= MAX_NAME_BYTES;
+        assert!(short(&v.image) && short(&v.revision));
+        let running = v.operation.as_ref().unwrap().running_hook.as_ref().unwrap();
+        assert!(short(&running.name));
+        assert!(short(&v.pod_list[0].name));
+        assert!(v.pods.other_images.iter().all(|i| short(i)));
+        let api = &v.containers[0];
+        assert!(api
+            .live
+            .iter()
+            .filter_map(|l| l.image.as_deref())
+            .all(short));
+        // The panel compares a container's target with the view's image:
+        // both are cut the same way.
+        assert_eq!(api.target.as_deref(), Some(v.image.as_str()));
+        let change = &v.changes[0];
+        assert!(short(&change.target) && change.live.as_deref().is_some_and(short));
+        assert!(v.history[0].revision.as_deref().is_some_and(short));
     }
 }
