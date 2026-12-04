@@ -13,10 +13,9 @@
 //! - **last seen**: the last view read while the wait was open. The panel
 //!   keeps the one it reads ([`Snapshots::put_last_seen`]). When a wait
 //!   closes without the plugin answering it (it expired, a person rejected
-//!   it, the Run was cancelled), the gate pass keeps that one, or its own
-//!   last read of the wait when no panel read it
-//!   ([`Snapshots::close`]). The gate pass's read has no Pods: it does not
-//!   read the resource tree.
+//!   it, the Run was cancelled), the gate pass keeps the newer of that one
+//!   and its own last read of the wait ([`Snapshots::close`]). The gate
+//!   pass's read has no Pods: it does not read the resource tree.
 //!
 //! Both kinds are kept in memory and, once the wait is over, in the
 //! storage directory when the installation has some, so a restarted plugin
@@ -207,13 +206,13 @@ impl Snapshots {
     }
 
     /// The wait closed without the plugin answering it: keep its last view
-    /// on disk. That is the panel's last read, else `fallback` (the gate
-    /// pass's last read of it), whichever is newer. Nothing when there is
-    /// neither.
+    /// on disk. That is the newer of the panel's last read and `fallback`
+    /// (the gate pass's last read of it), by when each was read; the
+    /// panel's on a tie. Nothing when there is neither.
     pub fn close(&self, id: &WaitId, fallback: Option<Snapshot>) {
         let seen = self.lock().last_seen.map.get(id).cloned();
         let newest = match (seen, fallback) {
-            (Some(s), Some(f)) if f.taken_at > s.taken_at && !has_pods(&s) => f,
+            (Some(s), Some(f)) if f.taken_at > s.taken_at => f,
             (Some(s), _) => s,
             (None, Some(f)) => f,
             (None, None) => return,
@@ -230,11 +229,6 @@ impl Snapshots {
     pub fn last_seen(&self, id: &WaitId) -> Option<Snapshot> {
         self.get(Kept::LastSeen, id)
     }
-}
-
-/// The view counts the Pods (the panel read the resource tree).
-fn has_pods(s: &Snapshot) -> bool {
-    s.view.get("pods_known").and_then(Value::as_bool) == Some(true)
 }
 
 fn write_file(path: &Path, snapshot: &Snapshot) -> std::io::Result<()> {
@@ -364,34 +358,38 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_wait_keeps_the_panels_view_else_the_gate_pass_read() {
+    fn a_closed_wait_keeps_the_newer_of_the_panels_view_and_the_gate_pass_read() {
         let dir = temp_dir("closed");
         let s = Snapshots::new(Some(dir.clone()));
-        let read = WaitId::new("r", "s", "a1");
-        s.put_last_seen(
-            &read,
-            serde_json::json!({ "from": "panel", "pods_known": true }),
-        );
-        let later = Snapshot {
-            taken_at: now_ms() + 1_000,
+        let gate_pass = |taken_at: i64| Snapshot {
+            taken_at,
             view: serde_json::json!({ "from": "gate pass", "pods_known": false }),
         };
-        s.close(&read, Some(later.clone()));
-        let never_read = WaitId::new("r", "s", "a2");
-        s.close(&never_read, Some(later));
-        s.close(&WaitId::new("r", "s", "a3"), None);
+        // The gate pass read after the panel: its view is kept, though the
+        // panel's has the Pods.
+        let older_panel = WaitId::new("r", "s", "a1");
+        s.put_last_seen(
+            &older_panel,
+            serde_json::json!({ "from": "panel", "pods_known": true }),
+        );
+        s.close(&older_panel, Some(gate_pass(now_ms() + 1_000)));
+        // The panel read after the gate pass: the panel's.
+        let newer_panel = WaitId::new("r", "s", "a2");
+        s.put_last_seen(
+            &newer_panel,
+            serde_json::json!({ "from": "panel", "pods_known": true }),
+        );
+        s.close(&newer_panel, Some(gate_pass(now_ms() - 1_000)));
+        let never_read = WaitId::new("r", "s", "a3");
+        s.close(&never_read, Some(gate_pass(now_ms())));
+        s.close(&WaitId::new("r", "s", "a4"), None);
 
         let restarted = Snapshots::new(Some(dir.clone()));
-        assert_eq!(
-            restarted.last_seen(&read).unwrap().view["from"],
-            "panel",
-            "a view with Pods is not replaced by one without"
-        );
-        assert_eq!(
-            restarted.last_seen(&never_read).unwrap().view["from"],
-            "gate pass"
-        );
-        assert!(restarted.last_seen(&WaitId::new("r", "s", "a3")).is_none());
+        let from = |id: &WaitId| restarted.last_seen(id).unwrap().view["from"].clone();
+        assert_eq!(from(&older_panel), "gate pass");
+        assert_eq!(from(&newer_panel), "panel");
+        assert_eq!(from(&never_read), "gate pass");
+        assert!(restarted.last_seen(&WaitId::new("r", "s", "a4")).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
