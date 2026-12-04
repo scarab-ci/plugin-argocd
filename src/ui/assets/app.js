@@ -359,7 +359,8 @@
         break;
       }
       case "progressing": {
-        var started = op.started_at ? " Started " + before(op.started_at, clock) + "." : "";
+        var startedAt = before(op.started_at, clock);
+        var started = startedAt ? " Started " + startedAt + "." : "";
         // Degraded, but Argo CD has not given up: the gate keeps waiting.
         var degraded = v.health === "Degraded"
           ? " Argo CD reports Degraded and has not given up, so the gate keeps waiting."
@@ -489,7 +490,7 @@
     var range = lo === hi ? dur(lo) : dur(lo) + " to " + dur(hi);
     var last = took.length === 1 ? "The last sync took " + range + "." : "The last " + took.length + " syncs took " + range + ".";
     var running = so != null && op.phase === "Running"
-      ? (clock.past ? "This sync had run " + dur(so) + ". " : dur(so) + " so far. ")
+      ? (clock.past ? "This sync had run for " + dur(so) + ". " : dur(so) + " so far. ")
       : "";
     return h("div", { class: "usual" }, running + last);
   }
