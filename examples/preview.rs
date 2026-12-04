@@ -120,6 +120,7 @@ async fn status(headers: HeaderMap) -> Response {
     let resolved = gate != "open";
     let wait = Wait {
         run: "preview-run".into(),
+        step: "preview-step".into(),
         attempt: "preview-attempt".into(),
         state: gate.into(),
         resolved_at: resolved.then_some(now - 2_000),

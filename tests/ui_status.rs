@@ -1,8 +1,9 @@
 //! The step panel's server (`scarab_plugin_argocd::ui`) against the fake
 //! broker in front of the fake Argo CD: what `/ui/api/status` answers for
-//! the context core sends, in each state the panel draws; that a resolved
-//! gate answers the view kept when it resolved, never Argo CD now; and what
-//! it refuses. Core's own tests cover the frame routes in front of it.
+//! the context core sends, in each state the panel draws; that a gate in
+//! any state but `open` answers the view kept for its wait (Run, step and
+//! attempt), never Argo CD now; and what it refuses. Core's own tests cover
+//! the frame routes in front of it.
 
 mod support;
 
@@ -40,6 +41,10 @@ struct World {
 
 impl World {
     async fn new() -> Self {
+        Self::with_argocd_ui_url(Some("https://argocd.example.com".into())).await
+    }
+
+    async fn with_argocd_ui_url(argocd_ui_url: Option<String>) -> Self {
         let fake = FakeArgo::new(Some(ARGO_TOKEN.into()));
         let (base, fb) = FakeBroker::start(&fake).await;
         let broker = Broker::new(
@@ -50,12 +55,8 @@ impl World {
         .unwrap();
         let snapshots = Snapshots::new(None);
         // Every request reads Argo CD: the tests change it between them.
-        let state = UiState::new(
-            broker.clone(),
-            snapshots.clone(),
-            Some("https://argocd.example.com".into()),
-        )
-        .with_view_cache(Duration::ZERO);
+        let state = UiState::new(broker.clone(), snapshots.clone(), argocd_ui_url)
+            .with_view_cache(Duration::ZERO);
         Self {
             fake,
             fb,
@@ -96,17 +97,35 @@ impl World {
     fn proxied(&self) -> usize {
         self.fb.lock().proxied.len()
     }
+
+    /// A gate API client that keeps its views where this world's panel
+    /// reads them.
+    fn gate_api(&self) -> GateApi {
+        GateApi::new(
+            &self.base,
+            token_file("api", "api-token-1"),
+            Duration::from_secs(5),
+        )
+        .unwrap()
+        .with_snapshots(self.snapshots.clone())
+    }
 }
 
 /// The header core sends: base64url (no padding) of the context JSON.
 fn context(state: &str, inputs: bool) -> String {
+    context_for("live", inputs.then_some("payments-api"), state)
+}
+
+/// The context of the wait on `app` at gate step `step` (attempt
+/// [`ATTEMPT`]); no inputs without an app.
+fn context_for(step: &str, app: Option<&str>, state: &str) -> String {
     let mut gate = json!({ "state": state, "resolved_at": if state == "open" { Value::Null } else { json!(1_700_000_000_000i64) } });
-    if inputs {
-        gate["inputs"] = json!({ "app": "payments-api", "image": NEW });
+    if let Some(app) = app {
+        gate["inputs"] = json!({ "app": app, "image": NEW });
     }
     let ctx = json!({
         "v": 1, "org": "acme", "project": "payments", "run": RUN, "point": "step_panel",
-        "step": "live", "attempt": ATTEMPT, "gate": gate,
+        "step": step, "attempt": ATTEMPT, "gate": gate,
     });
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(ctx.to_string())
 }
@@ -334,21 +353,15 @@ async fn a_resolved_gate_answers_the_view_kept_when_the_plugin_answered_it() {
         ATTEMPT,
         json!({ "app": "payments-api", "image": NEW }),
     )];
-    let api = GateApi::new(
-        &w.base,
-        token_file("api", "api-token-1"),
-        Duration::from_secs(5),
-    )
-    .unwrap()
-    .with_snapshots(w.snapshots.clone());
-    let report = standby::gates_once(&w.broker, &api).await.unwrap();
+    let report = standby::gates_once(&w.broker, &w.gate_api()).await.unwrap();
     assert_eq!(report.released, [format!("{RUN}/live")], "{report:?}");
 
     // Argo CD moves on after the gate passed.
     let (_, degraded) = each_state().remove(5);
     w.fake.put_app("argocd", "payments-api", degraded);
     let before = w.proxied();
-    for state in ["passed", "open"] {
+    // `cancelled`, and a state core may add later, read as over too.
+    for state in ["passed", "cancelled", "a_later_state"] {
         let (status, body) = w.status(state).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
@@ -357,12 +370,113 @@ async fn a_resolved_gate_answers_the_view_kept_when_the_plugin_answered_it() {
         );
         assert_eq!(body["kept"]["kind"], "at_resolution");
         assert!(body["kept"]["taken_at"].as_i64().unwrap() > 0);
+        assert_eq!(body["gate"]["state"], state);
     }
     assert_eq!(
         w.proxied(),
         before,
         "a kept view reads nothing from Argo CD"
     );
+
+    // While core still says `open`, the panel reads Argo CD: a view kept at
+    // resolution is shown only once the gate is over.
+    let (status, body) = w.status("open").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["view"]["phase"], "degraded", "{body}");
+    assert_eq!(body["kept"], Value::Null);
+    assert!(w.proxied() > before);
+}
+
+#[tokio::test]
+async fn two_wait_live_steps_of_one_run_keep_a_view_each() {
+    // Attempt ids count per step: both steps wait in the same attempt.
+    let w = World::new().await;
+    let (_, live) = each_state().remove(3);
+    let (_, degraded) = each_state().remove(5);
+    w.fake.put_app("argocd", "payments-api", live);
+    w.fake.put_app("argocd", "billing-api", degraded);
+    w.fb.lock().pending = vec![
+        pending_gate(
+            RUN,
+            "api-live",
+            "api-live",
+            ATTEMPT,
+            json!({ "app": "payments-api", "image": NEW }),
+        ),
+        pending_gate(
+            RUN,
+            "billing-live",
+            "billing-live",
+            ATTEMPT,
+            json!({ "app": "billing-api", "image": NEW }),
+        ),
+    ];
+    let report = standby::gates_once(&w.broker, &w.gate_api()).await.unwrap();
+    assert_eq!(report.released, [format!("{RUN}/api-live")], "{report:?}");
+    assert_eq!(report.failed, [format!("{RUN}/billing-live")], "{report:?}");
+
+    // Both Applications move on; each panel shows its own wait's view.
+    let (_, waiting) = each_state().remove(0);
+    w.fake.put_app("argocd", "payments-api", waiting.clone());
+    w.fake.put_app("argocd", "billing-api", waiting);
+    let before = w.proxied();
+    for (step, app, state, phase) in [
+        ("api-live", "payments-api", "passed", "live"),
+        ("billing-live", "billing-api", "failed", "degraded"),
+    ] {
+        let (status, body) = w
+            .get("/ui/api/status", Some(&context_for(step, Some(app), state)))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{step}");
+        assert_eq!(body["kept"]["kind"], "at_resolution", "{step}: {body}");
+        assert_eq!(body["view"]["app_name"], app, "{step}: {body}");
+        assert_eq!(body["view"]["phase"], phase, "{step}: {body}");
+    }
+    assert_eq!(w.proxied(), before, "kept views read nothing");
+}
+
+#[tokio::test]
+async fn a_wait_that_expires_unread_keeps_the_gate_pass_view() {
+    let w = World::new().await;
+    let (_, progressing) = each_state().remove(2);
+    w.fake.put_app("argocd", "payments-api", progressing);
+    w.fb.lock().pending = vec![pending_gate(
+        RUN,
+        "live",
+        "live",
+        ATTEMPT,
+        json!({ "app": "payments-api", "image": NEW }),
+    )];
+    let api = w.gate_api();
+    let report = standby::gates_once(&w.broker, &api).await.unwrap();
+    assert_eq!(report.waiting, [format!("{RUN}/live")], "{report:?}");
+
+    // The gate expires; no panel read it while it was open.
+    w.fb.lock().pending.clear();
+    standby::gates_once(&w.broker, &api).await.unwrap();
+    let (_, live) = each_state().remove(3);
+    w.fake.put_app("argocd", "payments-api", live);
+    let before = w.proxied();
+    let (status, body) = w.status("expired").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["kept"]["kind"], "last_seen", "{body}");
+    assert_eq!(body["view"]["phase"], "progressing", "{body}");
+    assert_eq!(
+        body["view"]["pods_known"], false,
+        "the gate pass reads no resource tree"
+    );
+    assert_eq!(w.proxied(), before);
+}
+
+#[tokio::test]
+async fn no_argocd_ui_url_means_no_link() {
+    let w = World::with_argocd_ui_url(None).await;
+    let (_, live) = each_state().remove(3);
+    w.fake.put_app("argocd", "payments-api", live);
+    let (status, body) = w.status("open").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["view"]["phase"], "live");
+    assert_eq!(body["argocd_url"], Value::Null, "{body}");
 }
 
 #[tokio::test]

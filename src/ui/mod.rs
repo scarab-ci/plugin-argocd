@@ -12,9 +12,10 @@
 //!   wait core names in the `x-scarab-frame-context` header ([`context`]).
 //!   While the gate is open it is read from Argo CD (through the broker; one
 //!   read per Application and image every [`VIEW_CACHE`], however many
-//!   viewers poll). Once it resolved, it is the view kept when the gate
-//!   pass answered it, else the last one read while it was open
-//!   ([`crate::snapshot`]): never Argo CD's state now.
+//!   viewers poll). Once the gate's state is anything but `open`, it is the
+//!   view kept when the gate pass answered the wait, else the last one read
+//!   while it was open ([`crate::snapshot`]): never Argo CD's state now. A
+//!   wait is named by its Run, gate step and attempt.
 //!
 //! The page itself never sees the viewer's credential: the frame sends its
 //! token to core, and core sends this server only the context.
@@ -40,7 +41,7 @@ use tokio::sync::watch;
 
 use crate::argo::{application_ref, Application, ApplicationTree, ManagedResources};
 use crate::broker::{encode_component, Broker, BrokerError};
-use crate::snapshot::{now_ms, Kept, Snapshot, Snapshots};
+use crate::snapshot::{now_ms, Kept, Snapshot, Snapshots, WaitId};
 use crate::view::build_view;
 use context::{FrameContext, Wait, FRAME_CONTEXT_HEADER};
 
@@ -117,7 +118,8 @@ impl UiState {
 }
 
 /// Argo CD's page of the Application a view is about, under `base` (the
-/// admin's `ARGOCD_UI_URL`); `None` without one.
+/// admin's `ARGOCD_UI_URL`); `None` without one, and the panel then shows
+/// no "Open in Argo CD".
 pub fn argocd_link(base: Option<&str>, view: &Value) -> Option<String> {
     let base = base?;
     let name = view.get("app_name")?.as_str().filter(|n| !n.is_empty())?;
@@ -313,8 +315,8 @@ async fn status(State(state): State<UiState>, headers: HeaderMap) -> Response {
     json_response(StatusCode::OK, answer(&state, &wait).await)
 }
 
-/// The body for one wait: the kept view once the gate resolved, else a
-/// fresh read.
+/// The body for one wait: a fresh read while the gate is open, else the
+/// kept view.
 async fn answer(state: &UiState, wait: &Wait) -> Value {
     let body = |view: Option<&Value>,
                 observed_at: Option<i64>,
@@ -331,19 +333,22 @@ async fn answer(state: &UiState, wait: &Wait) -> Value {
         .to_json()
     };
     let kept = |s: &Snapshot, k: Kept| Some((k, s.taken_at));
+    let id = WaitId::new(&wait.run, &wait.step, &wait.attempt);
 
-    // A view the gate pass kept when it answered: whatever the state says,
-    // the wait is over.
-    if let Some(s) = state.snapshots.resolved(&wait.run, &wait.attempt) {
-        return body(
-            Some(&s.view),
-            Some(s.taken_at),
-            kept(&s, Kept::AtResolution),
-            Value::Null,
-        );
-    }
+    // The gate is over: the view the gate pass kept when it answered, else
+    // the last one read while it was open. While it is open, a view kept
+    // at resolution is not shown: core has not recorded that answer yet,
+    // and a fresh read says the same.
     if wait.state != "open" {
-        return match state.snapshots.last_seen(&wait.run, &wait.attempt) {
+        if let Some(s) = state.snapshots.resolved(&id) {
+            return body(
+                Some(&s.view),
+                Some(s.taken_at),
+                kept(&s, Kept::AtResolution),
+                Value::Null,
+            );
+        }
+        return match state.snapshots.last_seen(&id) {
             Some(s) => body(
                 Some(&s.view),
                 Some(s.taken_at),
@@ -355,12 +360,10 @@ async fn answer(state: &UiState, wait: &Wait) -> Value {
     }
     match state.read(&wait.app, &wait.image).await {
         Read::View(view) => {
-            state
-                .snapshots
-                .put_last_seen(&wait.run, &wait.attempt, view.clone());
+            state.snapshots.put_last_seen(&id, view.clone());
             body(Some(&view), Some(now_ms()), None, Value::Null)
         }
-        Read::Failed(error) => match state.snapshots.last_seen(&wait.run, &wait.attempt) {
+        Read::Failed(error) => match state.snapshots.last_seen(&id) {
             Some(s) => body(Some(&s.view), Some(s.taken_at), None, error),
             None => body(None, None, None, error),
         },
