@@ -57,7 +57,7 @@ The manifest asks for `contribute_ui` and declares one `step_panel` page. On
 a Run, below each `wait-live` step, Scarab shows it in a sandboxed frame. It
 answers one question for the person waiting: is my image serving yet?
 
-- One sentence, such as "9f3c2e1 is on 3 of 5 Pods."
+- One sentence, such as "9f3c2e1 is ready on 3 of 5 replicas."
 - A tracker with four stops: Argo renders your image, applied to the
   cluster, Pods on your image, live.
 - For each container, the image the target manifests name next to the
