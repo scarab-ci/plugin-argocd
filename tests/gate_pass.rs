@@ -288,8 +288,14 @@ async fn the_plugin_sends_its_own_rotating_token_and_never_the_argo_token() {
             "Bearer broker-token-1",
             "Bearer broker-token-2",
             "Bearer broker-token-2",
+            "Bearer broker-token-2",
         ],
-        "two reads a pass, the second pass after the rotation"
+        "two reads a pass, the second pass after the rotation, then the resource tree for the view kept at release"
+    );
+    assert_eq!(
+        proxied.last().map(|s| s.path.as_str()),
+        Some("/api/v1/applications/web/resource-tree"),
+        "the read after the answer is the resource tree"
     );
     let api = w.fb.lock().api.clone();
     assert!(
@@ -308,7 +314,7 @@ async fn the_plugin_sends_its_own_rotating_token_and_never_the_argo_token() {
     }
     // And the broker's credential is what Argo saw on every read.
     let argo = w.fake.requests();
-    assert_eq!(argo.len(), 4);
+    assert_eq!(argo.len(), 5);
     assert!(argo.iter().all(|r| r.authorized), "{argo:?}");
 }
 
@@ -376,7 +382,10 @@ async fn an_application_outside_argos_namespace_is_read_with_app_namespace() {
         [
             "/api/v1/applications/api",
             "/api/v1/applications/api/managed-resources",
+            // Once, when the wait is answered: the step panel's snapshot.
+            "/api/v1/applications/api/resource-tree",
             "/api/v1/applications/web/managed-resources?appNamespace=team-a",
+            "/api/v1/applications/web/resource-tree?appNamespace=team-a",
             "/api/v1/applications/web?appNamespace=team-a",
         ]
     );
@@ -528,4 +537,22 @@ async fn a_reused_read_answers_as_a_fresh_one_and_only_for_its_bound_of_passes()
     assert_eq!(w.pass().await, fresh);
     assert_eq!(reads_of(&w, "web"), (passes + 1, 2));
     assert!(w.answered_steps().is_empty());
+}
+
+#[tokio::test]
+async fn a_fail_reason_is_cut_to_the_gate_apis_bound() {
+    // Not an Application name (three parts), and long: the reason quotes it.
+    let long = format!("a/{}/ü", "é".repeat(3000));
+    let w = World::new(Duration::from_secs(5)).await;
+    w.fb.lock().pending = vec![wait("long", json!({ "app": long, "image": IMAGE }))];
+    let report = w.pass().await;
+    assert_eq!(report.failed.len(), 1, "{report:?}");
+    let answers = w.fb.lock().answers.clone();
+    let reason = answers[0].1["reason"].as_str().unwrap().to_string();
+    assert!(reason.len() <= 1024, "{} bytes", reason.len());
+    assert!(
+        reason.len() > 1000,
+        "cut, not dropped: {} bytes",
+        reason.len()
+    );
 }

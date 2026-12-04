@@ -4,10 +4,21 @@
 //! `plugin_env`), last, so no config value can re-aim them:
 //! `SCARAB_BROKER_URL` and `SCARAB_BROKER_TOKEN_FILE`. An installation
 //! approved to resolve gates also gets `SCARAB_API_TOKEN_FILE` (ADR-0076 §7):
-//! with it, the plugin answers its `wait-live` gates.
+//! with it, the plugin answers its `wait-live` gates. An installation whose
+//! manifest declares UI pages gets `SCARAB_ENDPOINT_PORT`: with it, the
+//! plugin serves its step panel ([`crate::ui`]).
+//!
+//! The manifest declares no config keys. The address of Argo CD's web UI,
+//! for the panel's "Open in Argo CD", is the `dashboard` link an org admin
+//! binds in Scarab; the plugin never sees it.
 
 use std::path::PathBuf;
 use std::time::Duration;
+
+/// Where the installation's storage is mounted when it has some (core's
+/// default mount path). The plugin keeps the step panel's snapshots there
+/// when the directory exists.
+pub const DEFAULT_DATA_DIR: &str = "/data";
 
 /// Where the kubelet projects the broker token (slice d2's
 /// `BROKER_TOKEN_DIR`/`BROKER_TOKEN_FILE`), if the env does not say.
@@ -26,6 +37,11 @@ pub struct Config {
     pub gate_interval: Duration,
     /// Every request.
     pub request_timeout: Duration,
+    /// The port to serve the step panel on, when core set one.
+    pub endpoint_port: Option<u16>,
+    /// Where the panel's snapshots are written, when the installation has
+    /// storage.
+    pub data_dir: Option<PathBuf>,
 }
 
 impl Config {
@@ -38,11 +54,16 @@ impl Config {
             api_token_file: None,
             gate_interval: Duration::from_secs(15),
             request_timeout: Duration::from_secs(30),
+            endpoint_port: None,
+            data_dir: None,
         }
     }
 
     pub fn from_env() -> Result<Self, String> {
-        Self::from_lookup(|k| std::env::var(k).ok())
+        let mut cfg = Self::from_lookup(|k| std::env::var(k).ok())?;
+        let data = PathBuf::from(DEFAULT_DATA_DIR);
+        cfg.data_dir = data.is_dir().then_some(data);
+        Ok(cfg)
     }
 
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
@@ -62,6 +83,15 @@ impl Config {
             set("SCARAB_BROKER_TOKEN_FILE").unwrap_or_else(|| DEFAULT_TOKEN_FILE.into());
         let mut cfg = Self::new(broker_url, token_file);
         cfg.api_token_file = set("SCARAB_API_TOKEN_FILE").map(PathBuf::from);
+        cfg.endpoint_port = match set("SCARAB_ENDPOINT_PORT") {
+            Some(p) => Some(
+                p.parse::<u16>()
+                    .ok()
+                    .filter(|p| *p != 0)
+                    .ok_or_else(|| format!("SCARAB_ENDPOINT_PORT must be a port, got {p:?}"))?,
+            ),
+            None => None,
+        };
         Ok(cfg)
     }
 }
@@ -98,5 +128,17 @@ mod tests {
             cfg.api_token_file,
             Some(PathBuf::from("/var/run/secrets/scarab/broker/api-token"))
         );
+        assert_eq!(cfg.endpoint_port, None);
+        let cfg = Config::from_lookup(env(&[
+            ("SCARAB_BROKER_URL", "http://10.0.0.1:8090"),
+            ("SCARAB_ENDPOINT_PORT", "8080"),
+        ]))
+        .unwrap();
+        assert_eq!(cfg.endpoint_port, Some(8080));
+        assert!(Config::from_lookup(env(&[
+            ("SCARAB_BROKER_URL", "http://10.0.0.1:8090"),
+            ("SCARAB_ENDPOINT_PORT", "eighty"),
+        ]))
+        .is_err());
     }
 }

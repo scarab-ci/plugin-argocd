@@ -188,3 +188,57 @@ async fn wait_live_fails_the_wait_with_argos_reason_when_argo_gives_up() {
     assert!(w.notes().is_empty());
     w.finish();
 }
+
+#[tokio::test]
+async fn an_earlier_revisions_failed_sync_does_not_fail_a_wait_before_argo_renders_its_image() {
+    let w = world("live", "live").await;
+    let key = format!("{RUN}/live");
+
+    // The sync of the revision Argo CD targets failed, and that revision
+    // renders 1.4.1: Argo CD has not picked up the commit that names 1.4.2.
+    // The wait goes on, and its note says what Argo CD reports.
+    let mut earlier = spec(
+        "OutOfSync",
+        "Healthy",
+        Some(FakeOperation {
+            phase: "Failed".into(),
+            message: Some("one or more objects failed to apply".into()),
+            ..Default::default()
+        }),
+    );
+    earlier.images = vec!["ghcr.io/acme/payments-api:1.4.1".into()];
+    w.fake.put_app("argocd", "payments-api", earlier);
+    let report = standby::gates_once(&w.broker, &w.api).await.unwrap();
+    assert_eq!(report.waiting, std::slice::from_ref(&key), "{report:?}");
+    assert!(report.failed.is_empty(), "{report:?}");
+    assert!(w.answers().is_empty());
+    let why = &report.waiting_why[&key];
+    assert!(why.contains("ghcr.io/acme/payments-api:1.4.1"), "{why}");
+    assert!(why.contains("Argo CD reports sync failed"), "{why}");
+    let notes = w.notes();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].1["note"], json!(why));
+
+    // Argo CD picks up the new commit and syncs it: released.
+    let new_revision = "0b7833a10b7833a10b7833a10b7833a10b7833a1";
+    let mut synced = spec(
+        "Synced",
+        "Healthy",
+        Some(FakeOperation {
+            phase: "Succeeded".into(),
+            ..Default::default()
+        }),
+    );
+    synced.revision = new_revision.into();
+    w.fake.put_app("argocd", "payments-api", synced);
+    let report = standby::gates_once(&w.broker, &w.api).await.unwrap();
+    assert_eq!(report.released, [key], "{report:?}");
+    assert_eq!(
+        w.answers(),
+        [(
+            "live".to_string(),
+            json!({ "attempt": ATTEMPT, "passed": true, "outputs": { "revision": new_revision } })
+        )]
+    );
+    w.finish();
+}
