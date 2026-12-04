@@ -331,7 +331,14 @@ async fn status(State(state): State<UiState>, headers: HeaderMap) -> Response {
         }
     };
     let Some(wait) = ctx.wait() else {
-        return json_response(StatusCode::NOT_FOUND, json!({ "error": "no_inputs" }));
+        // Inputs core left out for size are not "not reached": say which.
+        let omitted = ctx.gate.as_ref().is_some_and(|g| g.inputs_omitted);
+        let error = if omitted {
+            "inputs_omitted"
+        } else {
+            "no_inputs"
+        };
+        return json_response(StatusCode::NOT_FOUND, json!({ "error": error }));
     };
     json_response(StatusCode::OK, answer(&state, &wait).await)
 }
