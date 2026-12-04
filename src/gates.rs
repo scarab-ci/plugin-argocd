@@ -10,8 +10,11 @@
 //!   is live (synced, healthy, no operation running) and its **target**
 //!   manifests render `image` ([`target_images`]): the same checks as the
 //!   documented wait Step (ADR-0074 §5);
-//! - **fail**, with Argo's reason, when [`assess`] says Argo has given up
-//!   (a failed sync of the current revision, a rollout past its deadline);
+//! - **fail**, with Argo's reason (at most 1024 bytes, the gate API's
+//!   bound), when [`assess`] says Argo has given up: a failed sync of the
+//!   current revision, or a rollout past its deadline while the target
+//!   manifests render `image` (a rollout of another revision is not this
+//!   wait's);
 //! - nothing otherwise: the wait stays open, and its expiry ends it.
 //!
 //! A pass reads each wait's Application, and its managed resources only
@@ -42,7 +45,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::argo::{application_ref, Application, ApplicationTree, ManagedResources};
-use crate::assess::{assess, Status};
+use crate::assess::{assess, sync_gave_up, Status};
 use crate::broker::{encode_component, Broker, BrokerError};
 use crate::snapshot::{now_ms, Snapshot, Snapshots, WaitId};
 use crate::version::{normalize_image, target_images};
@@ -114,37 +117,53 @@ pub enum Judgement {
 
 /// `wait-live` on one Application: live AND serving `image`, failed, or not
 /// yet. A pure function of what Argo said, so every rule is a table test.
+///
+/// A rollout Argo gave up on (a Degraded health give-up) fails the wait only
+/// when the target manifests render `image`: otherwise it is the rollout of
+/// another revision, and the wait goes on. A failed sync fails it either
+/// way: it is the sync of the revision the Application targets now.
 pub fn judge(app: &Application, managed: &ManagedResources, image: &str) -> Judgement {
     let a = assess(app);
+    let images = target_images(managed);
+    let wanted = normalize_image(image);
+    let rendered = images.iter().any(|i| normalize_image(i) == wanted);
     match a.status {
-        Status::Failed => Judgement::Fail { reason: a.label },
+        Status::Failed if rendered || sync_gave_up(app) => Judgement::Fail { reason: a.label },
+        Status::Failed => Judgement::Wait {
+            why: format!(
+                "{}; Argo CD reports {}",
+                not_rendered(image, &images),
+                a.label
+            ),
+        },
         Status::InProgress => Judgement::Wait { why: a.label },
-        Status::Live => {
-            let images = target_images(managed);
-            let wanted = normalize_image(image);
-            if images.iter().any(|i| normalize_image(i) == wanted) {
-                Judgement::Pass {
-                    revision: synced_revision(app),
-                }
-            } else {
-                // Name what the manifests do render: a mistyped reference,
-                // or one copied from a registry mirror's rewritten name,
-                // otherwise waits with no clue.
-                let rendered: Vec<&str> = images.iter().map(String::as_str).take(3).collect();
-                let more = if images.len() > 3 { ", …" } else { "" };
-                Judgement::Wait {
-                    why: format!(
-                        "synced and healthy, but its manifests do not render `{image}` yet (they render {}{more})",
-                        if rendered.is_empty() {
-                            "no images".to_string()
-                        } else {
-                            rendered.iter().map(|i| format!("`{i}`")).collect::<Vec<_>>().join(", ")
-                        }
-                    ),
-                }
-            }
-        }
+        Status::Live if rendered => Judgement::Pass {
+            revision: synced_revision(app),
+        },
+        Status::Live => Judgement::Wait {
+            why: format!("synced and healthy, but {}", not_rendered(image, &images)),
+        },
     }
+}
+
+/// Why a wait goes on while the target manifests do not render `image`:
+/// what they render instead. A mistyped reference, or one copied from a
+/// registry mirror's rewritten name, otherwise waits with no clue.
+fn not_rendered(image: &str, images: &std::collections::BTreeSet<String>) -> String {
+    let rendered: Vec<&str> = images.iter().map(String::as_str).take(3).collect();
+    let more = if images.len() > 3 { ", …" } else { "" };
+    format!(
+        "its manifests do not render `{image}` yet (they render {}{more})",
+        if rendered.is_empty() {
+            "no images".to_string()
+        } else {
+            rendered
+                .iter()
+                .map(|i| format!("`{i}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    )
 }
 
 /// The `revision` output: the target revision, or for a multi-source
@@ -192,6 +211,18 @@ struct LastRead {
 
 /// The most a gate note may hold (the server's bound).
 pub const GATE_NOTE_MAX_BYTES: usize = 1024;
+/// The longest fail reason the gate API accepts.
+pub const GATE_REASON_MAX_BYTES: usize = 1024;
+
+/// `text` trimmed and cut to at most `max` bytes, on a char boundary.
+fn clip(text: &str, max: usize) -> String {
+    let text = text.trim();
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
 
 impl GateApi {
     pub fn new(
@@ -233,14 +264,7 @@ impl GateApi {
     /// reason changes; any other failure is tried again next pass.
     pub async fn note_if_changed(&self, gate: &PendingGate, why: &str) -> Result<(), BrokerError> {
         let key = Self::wait_key(gate);
-        let mut note = why.trim().to_string();
-        if note.len() > GATE_NOTE_MAX_BYTES {
-            let mut end = GATE_NOTE_MAX_BYTES;
-            while !note.is_char_boundary(end) {
-                end -= 1;
-            }
-            note.truncate(end);
-        }
+        let note = clip(why, GATE_NOTE_MAX_BYTES);
         if note.is_empty() {
             return Ok(());
         }
@@ -448,7 +472,7 @@ impl GateApi {
             Judgement::Fail { reason } => json!({
                 "attempt": gate.attempt,
                 "passed": false,
-                "reason": reason,
+                "reason": clip(reason, GATE_REASON_MAX_BYTES),
             }),
             Judgement::Wait { .. } => return Ok(()),
         };

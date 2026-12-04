@@ -239,3 +239,43 @@ fn a_failed_sync_of_the_current_revision_fails_the_gate() {
     let j = judge(&app("Synced", "Healthy", Some(failed)), &m, IMAGE);
     assert!(matches!(j, Judgement::Fail { .. }), "{j:?}");
 }
+
+#[test]
+fn a_rollout_given_up_fails_only_the_wait_whose_image_it_renders() {
+    // Degraded past the progress deadline: Argo has given up on the rollout.
+    let degraded: Application = serde_json::from_value(json!({
+        "metadata": { "name": "web", "namespace": "argocd" },
+        "spec": { "project": "default" },
+        "status": {
+            "sync": { "status": "Synced", "revision": REV },
+            "health": {
+                "status": "Degraded",
+                "message": "Deployment \"web\" exceeded its progress deadline"
+            },
+        },
+    }))
+    .unwrap();
+    let renders = |image: &str| {
+        managed(vec![diff(
+            "apps",
+            "Deployment",
+            Some(&deployment(&[image], &[])),
+            None,
+            false,
+        )])
+    };
+    // Its manifests render the image: the rollout of this image failed.
+    let j = judge(&degraded, &renders(IMAGE), IMAGE);
+    assert!(matches!(j, Judgement::Fail { .. }), "{j:?}");
+    // They render another image: an older revision's rollout. This wait goes on.
+    match judge(&degraded, &renders("ghcr.io/acme/web:1.4.1"), IMAGE) {
+        Judgement::Wait { why } => {
+            assert!(
+                why.contains("do not render `ghcr.io/acme/web:1.4.2`"),
+                "{why}"
+            );
+            assert!(why.contains("progress deadline"), "{why}");
+        }
+        j => panic!("{j:?}"),
+    }
+}
