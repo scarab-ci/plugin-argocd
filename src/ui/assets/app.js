@@ -227,6 +227,9 @@
         return res.json().then(function (b) { return b && b.code; }, function () { return null; }).then(function (code) {
           if (mine !== seq) return;
           if (code !== "plugin_frame_session") {
+            // Not a refused token: show the error and keep reading, even
+            // if an earlier refusal left the panel waiting for access.
+            waitingForAccess = false;
             problem = { kind: "plugin_unreachable", status: 401 };
             return;
           }
