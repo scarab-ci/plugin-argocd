@@ -51,8 +51,7 @@ impl World {
         .unwrap();
         let snapshots = Snapshots::new(None);
         // Every request reads Argo CD: the tests change it between them.
-        let state = UiState::new(broker.clone(), snapshots.clone())
-            .with_view_cache(Duration::ZERO);
+        let state = UiState::new(broker.clone(), snapshots.clone()).with_view_cache(Duration::ZERO);
         Self {
             fake,
             fb,
