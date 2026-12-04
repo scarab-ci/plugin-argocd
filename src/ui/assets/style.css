@@ -68,6 +68,8 @@ button.link:hover { text-decoration: underline; }
 .msg .m { display: block; overflow-wrap: anywhere; color: var(--soft-white); }
 .stale { border: 1px dashed var(--border-warn); border-radius: var(--radius); padding: 10px 12px; margin: 0 0 20px; color: var(--sage); }
 .stale b { font: var(--t-label); color: var(--soft-white); }
+/* The box alone, with nothing else to show: the title on a line of its own. */
+.stale.lone b { display: block; margin-bottom: 4px; }
 .quiet { color: var(--muted-sage); margin: 0; }
 /* The last block asks for no space below it: the body's padding is the
    frame's bottom edge. */

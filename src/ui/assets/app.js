@@ -181,13 +181,28 @@
   function before(t, clock) {
     var s = since(t, clock.at);
     if (s == null) return null;
-    return clock.past ? dur(s) + " before " + hms(clock.at) : ago(s);
+    return clock.past ? dur(s) + " before\u00a0" + hms(clock.at) : ago(s);
   }
 
   // How the gate ended, after "when the gate" / "before the gate".
   function ended(state) {
     return { passed: "passed", failed: "failed", expired: "expired", cancelled: "was cancelled" }[state] || "closed";
   }
+
+  // A line of facts joined by " · ". Each fact keeps to one line (it wraps
+  // inside only when it is wider than the line) and carries the "·" after
+  // it, so a line breaks between facts, never inside one, and never starts
+  // with a "·".
+  function facts(items) {
+    items = items.filter(function (f) { return f != null && f !== ""; });
+    return items.map(function (f, i) {
+      return [i ? " " : null, h("span", { class: "nb" }, words(i < items.length - 1 ? f + "\u00a0·" : f))];
+    });
+  }
+
+  // "<text> · <value>" as one fact: a short value (a time, a duration)
+  // never goes to a line of its own.
+  function glue(text, value) { return text + "\u00a0·\u00a0" + value; }
 
   function list(words) {
     if (words.length < 2) return words.join("");
@@ -347,22 +362,26 @@
 
   function subline(body) {
     var v = body.view;
-    var rev = v.phase === "waiting" ? "at " + short(v.revision) : "target " + short(v.revision);
+    var rev = (v.phase === "waiting" ? "at\u00a0" : "target\u00a0") + short(v.revision);
     var when;
     if (body.kept && body.kept.kind === "at_resolution") {
-      when = "as of " + hms(body.kept.taken_at) + ", when the gate " + ended(body.gate.state);
+      when = "as of\u00a0" + hms(body.kept.taken_at) + ", when the gate " + ended(body.gate.state);
     } else if (body.kept) {
-      when = "as of " + hms(body.kept.taken_at) + ", the last read before the gate " + ended(body.gate.state);
+      when = "as of\u00a0" + hms(body.kept.taken_at) + ", the last read before the gate " + ended(body.gate.state);
     } else {
       var age = since(body.observed_at);
-      when = age == null ? "" : "updated " + ago(age);
+      when = age == null ? "" : "updated\u00a0" + ago(age);
     }
     return h("div", { class: "sub" }, h("span", null, rev), when ? h("span", null, when) : null);
   }
 
+  // With nothing else to show (`hasData` false) the box is the whole
+  // panel: its title takes a line of its own, so the frame is not a single
+  // cramped line at its smallest height.
   function problemBox(hasData) {
+    var cls = hasData ? "stale" : "stale lone";
     if (waitingForAccess) {
-      return h("div", { class: "stale" }, h("b", null, "Waiting for Scarab to renew this panel's access."),
+      return h("div", { class: cls }, h("b", null, "Waiting for Scarab to renew this panel's access."),
         " What is shown is from " + (data ? hms(data.observed_at) : "before") + ".");
     }
     if (!problem) return null;
@@ -381,11 +400,11 @@
       detail = problem.status ? "Scarab answered " + problem.status + "." : "The request did not complete.";
     }
     var next = nextRead();
-    var retry = problem.kind === "bad_app" || next == null ? "" : " Next try in " + Math.round(next / 1000) + " s.";
+    var retry = problem.kind === "bad_app" || next == null ? "" : " Next try in " + Math.round(next / 1000) + "\u00a0s.";
     var rest = hasData
       ? " Below is what it reported at " + hms(data.observed_at) + ", " + ago(since(data.observed_at)) + "."
       : problem.kind === "no_snapshot" || problem.kind === "bad_app" ? "" : " There is nothing to show yet.";
-    return h("div", { class: "stale" }, h("b", null, title), " " + detail + rest + retry);
+    return h("div", { class: cls }, h("b", null, title), " " + detail + rest + retry);
   }
 
   function failure(v) {
@@ -468,25 +487,26 @@
 
   function tracker(body) {
     var v = body.view, op = v.operation || {}, p = v.pods, clock = clockOf(body);
-    var d = ["", "", "", ""];
-    if (v.stops[0] === "done") d[0] = short(v.revision);
+    // Each stop's detail, as facts (facts()).
+    var d = [[], [], [], []];
+    if (v.stops[0] === "done") d[0] = [short(v.revision)];
     else if (v.stops[0] === "current") {
       var checked = since(v.reconciled_at, clock.at);
-      d[0] = "not yet" + (checked == null ? "" : clock.past ? " · checked at " + hms(v.reconciled_at) : " · checked " + ago(checked));
+      d[0] = ["not yet", checked == null ? null : clock.past ? "checked at\u00a0" + hms(v.reconciled_at) : "checked\u00a0" + ago(checked)];
     }
     if (v.stops[1] === "current") {
-      var ran = (clock.past ? "ran " : "") + dur(since(op.started_at, clock.at) || 0);
-      d[1] = op.running_hook
-        ? op.running_hook.hook_type + " hook " + op.running_hook.name + " · " + ran
-        : op.phase === "Running" ? "syncing · " + ran : v.sync;
-    } else if (v.stops[1] === "failed") d[1] = v.phase === "sync_failed" ? "sync failed" : "not applied";
-    else if (v.stops[1] === "done" && op.started_at) d[1] = hms(op.started_at);
+      var ran = (clock.past ? "ran\u00a0" : "") + dur(since(op.started_at, clock.at) || 0);
+      d[1] = [op.running_hook
+        ? glue(op.running_hook.hook_type + " hook " + op.running_hook.name, ran)
+        : op.phase === "Running" ? glue("syncing", ran) : v.sync];
+    } else if (v.stops[1] === "failed") d[1] = [v.phase === "sync_failed" ? "sync failed" : "not applied"];
+    else if (v.stops[1] === "done" && op.started_at) d[1] = [hms(op.started_at)];
     if (v.stops[2] !== "todo" && v.pods_known) {
-      d[2] = p.ready + " of " + p.desired + " replicas ready" + (p.failing ? " · " + p.failing + " cannot run" : "");
+      d[2] = [p.ready + " of " + p.desired + " replicas ready", p.failing ? p.failing + " cannot run" : null];
     }
-    if (v.stops[3] === "done") d[3] = "Synced + Healthy" + (op.finished_at ? " · " + hms(op.finished_at) : "");
+    if (v.stops[3] === "done") d[3] = [op.finished_at ? glue("Synced + Healthy", hms(op.finished_at)) : "Synced + Healthy"];
     return h("div", { class: "trk" }, STOPS.map(function (name, i) {
-      return h("div", { class: "stop " + v.stops[i] }, h("i"), h("span", { class: "lb" }, name), h("span", { class: "d" }, words(d[i])));
+      return h("div", { class: "stop " + v.stops[i] }, h("i"), h("span", { class: "lb" }, name), h("span", { class: "d" }, facts(d[i])));
     }));
   }
 
@@ -501,20 +521,24 @@
     if (!v.pods_known) return h("span", { class: "dim" }, "not counted");
     if (!c.live.length) return h("span", { class: "dim" }, "no Pods");
     var single = c.live.length === 1 && c.live[0].starting === 0 && c.live[0].failing === 0;
+    var unchanged = !c.requested && c.live.length === 1 && c.live[0].image === c.target;
+    // One fact per image, as facts() lays them out: "5 on 7ab01d4" never
+    // splits between the count and the tag.
     var parts = c.live.map(function (l) {
       var n = l.ready + l.starting + l.failing;
-      var name = l.image ? tagOf(l.image) : "another image";
-      if (!c.requested || single) return [n + " × ", h("span", { class: "m" }, words(name))];
-      if (l.starting === 0 && l.failing === 0) return [n + " on ", h("span", { class: "m" }, words(name))];
+      var name = h("span", { class: "m" }, words(l.image ? tagOf(l.image) : "another image"));
+      if (!c.requested || single) return [n + "\u00a0×\u00a0", name];
+      if (l.starting === 0 && l.failing === 0) return [n + "\u00a0on\u00a0", name];
       var extra = [];
       if (l.starting) extra.push(l.starting + " starting");
       if (l.failing) extra.push(l.failing + " cannot run it");
-      return [l.ready + " on ", h("span", { class: "m" }, words(name)), extra.length ? ", " + extra.join(", ") : ""];
+      return [l.ready + "\u00a0on\u00a0", name, extra.length ? ", " + extra.join(", ") : ""];
     });
-    var out = [];
-    parts.forEach(function (p, i) { if (i) out.push(" · "); out.push(p); });
-    var unchanged = !c.requested && c.live.length === 1 && c.live[0].image === c.target;
-    return [h("span", { class: unchanged ? "dim" : "sg" }, out, unchanged ? " · unchanged" : ""), c.requested ? squares(v) : null];
+    var out = parts.map(function (p, i) {
+      var after = i < parts.length - 1 ? "\u00a0·" : unchanged ? "\u00a0·\u00a0unchanged" : null;
+      return [i ? " " : null, h("span", { class: "nb" }, p, after)];
+    });
+    return [h("span", { class: unchanged ? "dim" : "sg" }, out), c.requested ? squares(v) : null];
   }
 
   function table(v) {
@@ -539,7 +563,7 @@
   function changes(v) {
     if (!v.changes.length) {
       return v.phase === "waiting"
-        ? h("details", null, h("summary", null, "Target vs live ", h("span", { class: "m" }, "· no difference at " + short(v.revision))))
+        ? h("details", null, h("summary", null, "Target vs live ", h("span", { class: "m" }, "·\u00a0no difference at\u00a0" + short(v.revision))))
         : null;
     }
     if (v.phase !== "syncing" && v.phase !== "sync_failed" && v.phase !== "waiting") return null;
@@ -552,7 +576,7 @@
     });
     var n = v.changes.length;
     return h("details", { open: v.phase === "sync_failed" ? "" : null },
-      h("summary", null, "Target vs live ", h("span", { class: "m" }, "· " + where + " · " + n + (n === 1 ? " image" : " images"))),
+      h("summary", null, "Target vs live ", h("span", { class: "m" }, "·\u00a0", words(where), "\u00a0·\u00a0" + n + (n === 1 ? "\u00a0image" : "\u00a0images"))),
       h("pre", { class: "diff" }, lines));
   }
 
@@ -575,8 +599,8 @@
 
   function foot(body) {
     var left = body.kept
-      ? "kept from " + hms(body.kept.taken_at) + ". Argo CD may have moved on since."
-      : "reads Argo CD every " + POLL_MS / 1000 + " s";
+      ? "kept from\u00a0" + hms(body.kept.taken_at) + ". Argo CD may have moved on since."
+      : "reads Argo CD every " + POLL_MS / 1000 + "\u00a0s";
     return h("div", { class: "foot" }, h("span", null, left), h("span", null, "read-only"));
   }
 
