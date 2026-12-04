@@ -23,8 +23,8 @@
 // (at most once per 10 s), keeps what it shows, and reads again when the
 // next scarab:context brings a token.
 //
-// Gate states: open, passed, failed, expired, cancelled. A state the panel
-// does not know reads as over, in neutral words.
+// Gate states: not_reached, open, passed, failed, expired, cancelled,
+// skipped. A state the panel does not know reads as over, in neutral words.
 "use strict";
 (function () {
   var V = 1;
@@ -538,7 +538,11 @@
     var out = [];
     var stale = !!problem || waitingForAccess;
     if (notReached && !data) {
-      out.push(h("p", { class: "quiet" }, "This gate has not started waiting yet. The panel shows the rollout once it does."));
+      // No wait to show: why depends on where the gate is.
+      var state = gateState(ctx);
+      out.push(h("p", { class: "quiet" }, state === "skipped" ? "This gate was skipped."
+        : state === "cancelled" ? "The Run was cancelled before this gate waited."
+        : "This gate has not started waiting yet. The panel shows the rollout once it does."));
     } else if (!data) {
       var box = problemBox(false);
       out.push(box || h("p", { class: "quiet" }, ctx ? "Reading Argo CD…" : ""));
