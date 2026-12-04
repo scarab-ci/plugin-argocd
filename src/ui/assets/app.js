@@ -24,6 +24,8 @@
   var problem = null; // why the last read gave no fresh view
   var notReached = false; // the gate's wait is not reached yet
   var waitingForAccess = false; // a 401: wait for the next context
+  var resolvedTries = 0; // reads of a resolved gate that had no view kept at resolution
+  var MAX_RESOLVED_TRIES = 3;
   var timer = null;
   var seq = 0;
   var root = document.getElementById("root");
@@ -146,12 +148,15 @@
     ctx = m.context;
     applyTheme(ctx.theme);
     var fresh = !prev || prev.token !== ctx.token || gateState(prev) !== gateState(ctx);
+    if (!prev || gateState(prev) !== gateState(ctx)) resolvedTries = 0;
     if (fresh || waitingForAccess) load();
     else render();
   });
 
   var lastHeight = 0;
+  var drawn = false; // nothing is reported before the first render
   function reportHeight() {
+    if (!drawn) return;
     var height = Math.ceil(document.body.getBoundingClientRect().height);
     if (height !== lastHeight) {
       lastHeight = height;
@@ -166,7 +171,11 @@
     clearTimeout(timer);
     timer = null;
     if (waitingForAccess) return;
-    if (gateState(ctx) === "open" || problem) timer = setTimeout(load, POLL_MS);
+    var open = gateState(ctx) === "open";
+    // A gate that just resolved: the plugin may still be keeping its view.
+    var settling = !open && data && !(data.kept && data.kept.kind === "at_resolution") && resolvedTries < MAX_RESOLVED_TRIES;
+    var retry = problem && problem.kind !== "no_snapshot" && problem.kind !== "bad_app";
+    if (open || retry || settling) timer = setTimeout(load, POLL_MS);
   }
 
   function load() {
@@ -199,6 +208,7 @@
       return res.json().then(function (body) {
         if (mine !== seq) return;
         notReached = false;
+        if (gateState(ctx) !== "open") resolvedTries++;
         if (body && body.view) data = body;
         problem = body && body.error ? body.error : null;
         if (body && !body.view && !problem) problem = { kind: "plugin_unreachable" };
@@ -452,6 +462,7 @@
       out.push(foot(data));
     }
     document.body.classList.toggle("isstale", stale && !!data);
+    drawn = true;
     root.replaceChildren.apply(root, out.filter(Boolean));
     reportHeight();
   }
