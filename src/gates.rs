@@ -341,33 +341,38 @@ impl GateApi {
         Some(last.why.clone())
     }
 
-    /// Keep what a full read decided for `gate`: why it waits and the view
-    /// of it, or nothing when it was answered.
-    fn remember_read(
+    /// Keep a full read that left `gate` waiting: why, and the view of it.
+    fn remember_wait(
         &self,
         gate: &PendingGate,
         application: &Application,
-        verdict: &Judgement,
+        why: &str,
         view: Option<Value>,
     ) {
-        let key = Self::wait_key(gate);
-        let mut last_read = self.last_read.lock().unwrap_or_else(|p| p.into_inner());
-        match verdict {
-            Judgement::Wait { why } => {
-                last_read.insert(
-                    key,
-                    LastRead {
-                        resource_version: application.metadata.resource_version.clone(),
-                        why: why.clone(),
-                        reused: 0,
-                        view: view.map(Snapshot::now),
-                    },
-                );
-            }
-            Judgement::Pass { .. } | Judgement::Fail { .. } => {
-                last_read.remove(&key);
-            }
-        }
+        self.last_read
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(
+                Self::wait_key(gate),
+                LastRead {
+                    resource_version: application.metadata.resource_version.clone(),
+                    why: why.to_string(),
+                    reused: 0,
+                    view: view.map(Snapshot::now),
+                },
+            );
+    }
+
+    /// Forget `gate`'s last read once the gate API accepted an answer to
+    /// it. Until then it stays: a refused answer (the wait expired, a
+    /// person rejected it) leaves the wait to close unanswered, and
+    /// `forget_closed_waits` keeps that read's view for the panel. It cannot answer a later pass in place of a read: its
+    /// Application version is older, or it has answered all its passes.
+    fn forget_read(&self, gate: &PendingGate) {
+        self.last_read
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&Self::wait_key(gate));
     }
 
     /// Forget the notes and reads of waits that are no longer open. A wait
@@ -580,6 +585,8 @@ async fn resolve_one(broker: &Broker, api: &GateApi, gate: &PendingGate) -> Outc
         return Outcome::Error("no `app` or `image` input".into());
     };
     let Some((namespace, name)) = application_ref(app) else {
+        // No Application to read, so no view is kept: the panel says the
+        // `app` input is not an Application name.
         let verdict = Judgement::Fail {
             reason: format!("`app` {app:?} is not an Argo CD Application name"),
         };
@@ -608,15 +615,19 @@ async fn resolve_one(broker: &Broker, api: &GateApi, gate: &PendingGate) -> Outc
                 Err(e) => return Outcome::Error(format!("reading `{app}`: {e}")),
             };
             let verdict = judge(&application, &managed, image);
-            let view = matches!(verdict, Judgement::Wait { .. })
-                .then(|| serde_json::to_value(build_view(&application, &managed, None, image)).ok())
-                .flatten();
-            api.remember_read(gate, &application, &verdict, view);
+            if let Judgement::Wait { why } = &verdict {
+                let view =
+                    serde_json::to_value(build_view(&application, &managed, None, image)).ok();
+                api.remember_wait(gate, &application, why, view);
+            }
             (verdict, Some(managed))
         }
     };
     if let Err(e) = api.answer(gate, &verdict).await {
         return Outcome::Error(format!("answering: {e}"));
+    }
+    if !matches!(verdict, Judgement::Wait { .. }) {
+        api.forget_read(gate);
     }
     // A pass or a fail always comes from a read in this pass.
     if let (Judgement::Pass { .. } | Judgement::Fail { .. }, Some(managed)) = (&verdict, &managed) {
