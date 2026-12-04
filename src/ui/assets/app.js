@@ -89,9 +89,10 @@
     return s < 60 ? s + "s" : Math.floor(s / 60) + "m " + pad(s % 60) + "s";
   }
 
-  function since(t) {
+  // Seconds from `t` to `until` (Unix ms), or to now without one.
+  function since(t, until) {
     var v = ms(t);
-    return v == null ? null : (Date.now() - v) / 1000;
+    return v == null ? null : ((until == null ? Date.now() : until) - v) / 1000;
   }
 
   function between(a, b) {
@@ -131,6 +132,22 @@
   }
 
   function gateState(c) { return c && c.step ? c.step.gate_state : null; }
+
+  // The moment a view's durations run to. A view kept when the gate ended,
+  // or the last read left on screen after it ended, stops where it was
+  // read (`past`); a view of an open gate runs to now.
+  function clockOf(body) {
+    var at = body.kept ? ms(body.kept.taken_at) : gateState(ctx) !== "open" ? ms(body.observed_at) : null;
+    return at == null ? { at: Date.now(), past: false } : { at: at, past: true };
+  }
+
+  // How long before the view's moment `t` was: "2m 08s ago" for a view of
+  // now, "2m 08s before 12:04:05" for a past one.
+  function before(t, clock) {
+    var s = since(t, clock.at);
+    if (s == null) return null;
+    return dur(s) + (clock.past ? " before " + hms(clock.at) : " ago");
+  }
 
   // How the gate ended, after "when the gate" / "before the gate".
   function ended(state) {
@@ -317,6 +334,7 @@
 
   function headline(body) {
     var v = body.view, p = v.pods, tag = tagOf(v.image), op = v.operation || {};
+    var clock = clockOf(body), has = clock.past ? " had run for " : " has run for ";
     var rest = p.other > 0
       ? (p.ready === 0 ? "All " + p.other + " Pods still run " + oldTags(v) + "." : "The rest still run " + oldTags(v) + ".")
       : "";
@@ -326,22 +344,22 @@
         var instead = v.rendered_instead.length
           ? "It still renders " + list(v.rendered_instead.map(tagOf)) + " from " + short(v.revision) + "."
           : "Its manifests do not name " + v.image + " yet.";
-        var checked = since(v.reconciled_at);
+        var checked = before(v.reconciled_at, clock);
         lines = ["Argo CD has not picked up your commit yet.",
           instead + " By default Argo CD checks the gitops repository every 3 min unless a webhook tells it sooner" +
-          (checked == null ? "." : "; the last check was " + dur(checked) + " ago.")];
+          (checked == null ? "." : "; the last check was " + checked + ".")];
         break;
       }
       case "syncing": {
-        var hook = op.running_hook, ran = op.phase === "Running" ? since(op.started_at) : null;
+        var hook = op.running_hook, ran = op.phase === "Running" ? since(op.started_at, clock.at) : null;
         var doing = hook
-          ? "The " + hook.hook_type + " hook " + hook.name + " has run for " + dur(since(op.started_at) || 0) + "."
-          : ran != null ? "The sync has run for " + dur(ran) + "." : "A sync is due: Argo CD reports " + v.sync + ".";
+          ? "The " + hook.hook_type + " hook " + hook.name + has + dur(since(op.started_at, clock.at) || 0) + "."
+          : ran != null ? "The sync" + has + dur(ran) + "." : "A sync is due: Argo CD reports " + v.sync + ".";
         lines = ["Argo CD is applying " + short(v.revision) + ".", doing + (rest ? " " + rest : "")];
         break;
       }
       case "progressing": {
-        var started = op.started_at ? " Started " + dur(since(op.started_at)) + " ago." : "";
+        var started = op.started_at ? " Started " + before(op.started_at, clock) + "." : "";
         // Degraded, but Argo CD has not given up: the gate keeps waiting.
         var degraded = v.health === "Degraded"
           ? " Argo CD reports Degraded and has not given up, so the gate keeps waiting."
@@ -369,18 +387,19 @@
     return [h("div", { class: "head" }, lines[0]), lines[1] ? h("div", { class: "sg" }, lines[1]) : null];
   }
 
-  function tracker(v) {
-    var op = v.operation || {}, p = v.pods;
+  function tracker(body) {
+    var v = body.view, op = v.operation || {}, p = v.pods, clock = clockOf(body);
     var d = ["", "", "", ""];
     if (v.stops[0] === "done") d[0] = short(v.revision);
     else if (v.stops[0] === "current") {
-      var checked = since(v.reconciled_at);
-      d[0] = "not yet" + (checked == null ? "" : " · checked " + dur(checked) + " ago");
+      var checked = since(v.reconciled_at, clock.at);
+      d[0] = "not yet" + (checked == null ? "" : clock.past ? " · checked at " + hms(v.reconciled_at) : " · checked " + dur(checked) + " ago");
     }
     if (v.stops[1] === "current") {
+      var ran = (clock.past ? "ran " : "") + dur(since(op.started_at, clock.at) || 0);
       d[1] = op.running_hook
-        ? op.running_hook.hook_type + " hook " + op.running_hook.name + " · " + dur(since(op.started_at) || 0)
-        : op.phase === "Running" ? "syncing · " + dur(since(op.started_at) || 0) : v.sync;
+        ? op.running_hook.hook_type + " hook " + op.running_hook.name + " · " + ran
+        : op.phase === "Running" ? "syncing · " + ran : v.sync;
     } else if (v.stops[1] === "failed") d[1] = v.phase === "sync_failed" ? "sync failed" : "not applied";
     else if (v.stops[1] === "done" && op.started_at) d[1] = hms(op.started_at);
     if (v.stops[2] !== "todo" && v.pods_known) {
@@ -458,17 +477,21 @@
       h("pre", { class: "diff" }, lines));
   }
 
-  function usual(v) {
+  function usual(body) {
+    var v = body.view, clock = clockOf(body);
     if ((v.phase !== "syncing" && v.phase !== "progressing") || !v.history.length) return null;
     var op = v.operation || {};
-    var so = since(op.started_at);
+    var so = since(op.started_at, clock.at);
     var took = v.history.map(function (s) { return between(s.started_at, s.deployed_at); })
       .filter(function (x) { return x != null && x >= 0; });
     if (!took.length) return null;
     var lo = Math.min.apply(null, took), hi = Math.max.apply(null, took);
     var range = lo === hi ? dur(lo) : dur(lo) + " to " + dur(hi);
     var last = took.length === 1 ? "The last sync took " + range + "." : "The last " + took.length + " syncs took " + range + ".";
-    return h("div", { class: "usual" }, (so != null && op.phase === "Running" ? dur(so) + " so far. " : "") + last);
+    var running = so != null && op.phase === "Running"
+      ? (clock.past ? "This sync had run " + dur(so) + ". " : dur(so) + " so far. ")
+      : "";
+    return h("div", { class: "usual" }, running + last);
   }
 
   function foot(body) {
@@ -489,7 +512,7 @@
     } else {
       var v = data.view;
       out.push(head(data), subline(data), problemBox(true));
-      out.push(h("div", { class: "body" }, failure(v), headline(data), tracker(v), table(v), changes(v), usual(v)));
+      out.push(h("div", { class: "body" }, failure(v), headline(data), tracker(data), table(v), changes(v), usual(data)));
       out.push(foot(data));
     }
     document.body.classList.toggle("isstale", stale && !!data);
