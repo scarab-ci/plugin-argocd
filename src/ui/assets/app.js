@@ -328,28 +328,16 @@
 
   // ------------------------------------------------------------ the view
 
-  var DASHBOARD = "dashboard"; // the manifest's link slot for Argo CD's web UI
-
-  // Is the link slot `name` bound? The context lists the bound slots.
-  function hasLink(name) {
-    return !!ctx && Array.isArray(ctx.links) && ctx.links.indexOf(name) !== -1;
-  }
-
-  // The Application's page in Argo CD's web UI, as a path under the
-  // dashboard link: /applications/<namespace>/<name>, or
-  // /applications/<name> when the view names no namespace.
-  function appPath(v) {
-    if (!v || typeof v.app_name !== "string" || !v.app_name) return null;
-    var ns = typeof v.app_namespace === "string" ? v.app_namespace : "";
-    return "/applications/" + (ns ? encodeURIComponent(ns) + "/" : "") + encodeURIComponent(v.app_name);
-  }
+  // "Open in Argo CD": whether it shows and the path it opens (links.js,
+  // which step.html loads before this file).
+  var links = self.argocdLinks;
 
   var STOPS = ["Argo renders your image", "Applied to the cluster", "Pods on your image", "Live"];
 
   function head(body) {
     var v = body.view, old = v.phase === "waiting";
-    var path = appPath(v);
-    var link = path && hasLink(DASHBOARD)
+    var path = links.dashboardPath(ctx && ctx.links, v);
+    var link = path
       ? h("button", { class: "link", type: "button", "data-path": path }, "Open in Argo CD ↗")
       : null;
     return h("div", { class: "fh" },
@@ -620,7 +608,7 @@
 
   root.addEventListener("click", function (e) {
     var b = e.target.closest ? e.target.closest("button[data-path]") : null;
-    if (b) post({ type: "scarab:open-link", link: DASHBOARD, path: b.getAttribute("data-path") });
+    if (b) post({ type: "scarab:open-link", link: links.DASHBOARD, path: b.getAttribute("data-path") });
   });
 
   post({ type: "scarab:ready" });

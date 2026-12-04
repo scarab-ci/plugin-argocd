@@ -574,6 +574,7 @@ async fn the_page_is_static_files_and_fonts_with_no_inline_script_or_outside_url
     for (path, kind) in [
         ("/ui/step.html", "text/html"),
         ("/ui/app.js", "text/javascript"),
+        ("/ui/links.js", "text/javascript"),
         ("/ui/style.css", "text/css"),
     ] {
         let resp = w
