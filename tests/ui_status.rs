@@ -469,6 +469,41 @@ async fn a_wait_that_expires_unread_keeps_the_gate_pass_view() {
 }
 
 #[tokio::test]
+async fn a_refused_answer_keeps_the_last_read_that_left_the_wait_open() {
+    let w = World::new().await;
+    let (_, waiting) = each_state().remove(0);
+    w.fake.put_app("argocd", "payments-api", waiting);
+    w.fb.lock().pending = vec![pending_gate(
+        RUN,
+        "live",
+        "live",
+        ATTEMPT,
+        json!({ "app": "payments-api", "image": NEW }),
+    )];
+    let api = w.gate_api();
+    let report = standby::gates_once(&w.broker, &api).await.unwrap();
+    assert_eq!(report.waiting, [format!("{RUN}/live")], "{report:?}");
+
+    // Argo CD reports it live, but the gate API refuses the answer: the
+    // wait expired meanwhile.
+    let (_, live) = each_state().remove(3);
+    w.fake.put_app("argocd", "payments-api", live);
+    w.fb.lock().release_status.insert("live".into(), 409);
+    let report = standby::gates_once(&w.broker, &api).await.unwrap();
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert!(report.released.is_empty(), "{report:?}");
+
+    // The wait is no longer listed: the plugin keeps the view of its last
+    // read that left it waiting, as for any wait it did not answer.
+    w.fb.lock().pending.clear();
+    standby::gates_once(&w.broker, &api).await.unwrap();
+    let (status, body) = w.status("expired").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["kept"]["kind"], "last_seen", "{body}");
+    assert_eq!(body["view"]["phase"], "waiting", "{body}");
+}
+
+#[tokio::test]
 async fn no_argocd_ui_url_means_no_link() {
     let w = World::with_argocd_ui_url(None).await;
     let (_, live) = each_state().remove(3);
