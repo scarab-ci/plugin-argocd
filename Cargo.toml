@@ -50,6 +50,11 @@ futures = { version = "0.3" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 # Decodes core's `x-scarab-frame-context` header (base64url JSON).
 base64 = { version = "0.22" }
+# Names the step panel's snapshot files: the SHA-256 of a wait's Run, step
+# and attempt ids, so a file name has a fixed length and no id can name
+# another path. Already in the lock through the `scarab-plugin`
+# dev-dependency.
+sha2 = { version = "0.10" }
 
 [dev-dependencies]
 # The tests run the plugin against a fake broker (tests/support/fake_broker.rs)

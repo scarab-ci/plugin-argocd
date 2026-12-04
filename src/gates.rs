@@ -24,7 +24,10 @@
 //! Application at that moment ([`crate::snapshot`]), so the panel shows
 //! what decided the gate rather than what Argo CD says later. That one read
 //! of the resource tree is the only one a pass makes, and its failure never
-//! holds an answer up.
+//! holds an answer up. A wait that closes without the plugin answering it
+//! (it expired, a person rejected it, its Run was cancelled) keeps the view
+//! of the last read that left it waiting, without the Pods, unless the
+//! panel read a newer one.
 //!
 //! What it knows of Scarab is the gate API's HTTP contract, spelled out here
 //! in its own types. It calls that API at the broker's address, the one its
@@ -41,7 +44,7 @@ use serde_json::{json, Value};
 use crate::argo::{application_ref, Application, ApplicationTree, ManagedResources};
 use crate::assess::{assess, Status};
 use crate::broker::{encode_component, Broker, BrokerError};
-use crate::snapshot::Snapshots;
+use crate::snapshot::{now_ms, Snapshot, Snapshots, WaitId};
 use crate::version::{normalize_image, target_images};
 use crate::view::build_view;
 
@@ -162,12 +165,12 @@ pub struct GateApi {
     base: String,
     token_file: PathBuf,
     request_timeout: Duration,
-    /// The note last posted on each open wait (`<run>/<step>/<attempt>`), so
-    /// a note is posted when the reason changes, not every pass.
-    noted: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
-    /// Each open wait's last full read that left it waiting, by the same key.
+    /// The note last posted on each open wait, so a note is posted when the
+    /// reason changes, not every pass.
+    noted: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<WaitId, String>>>,
+    /// Each open wait's last full read that left it waiting.
     /// In memory only: a restarted plugin reads every wait again.
-    last_read: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, LastRead>>>,
+    last_read: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<WaitId, LastRead>>>,
     /// Where the view of an answered wait is kept for the step panel.
     snapshots: Snapshots,
 }
@@ -182,6 +185,9 @@ struct LastRead {
     why: String,
     /// How many passes since have reused it.
     reused: u32,
+    /// The step panel's view of that read, without the Pods: kept for the
+    /// panel if the wait closes without the plugin answering it.
+    view: Option<Snapshot>,
 }
 
 /// The most a gate note may hold (the server's bound).
@@ -217,8 +223,8 @@ impl GateApi {
         self
     }
 
-    fn wait_key(gate: &PendingGate) -> String {
-        format!("{}/{}/{}", gate.run, gate.step, gate.attempt)
+    fn wait_key(gate: &PendingGate) -> WaitId {
+        WaitId::new(&gate.run, &gate.step, &gate.attempt)
     }
 
     /// Post `why` as the note on `gate`'s open wait, unless it is the note
@@ -301,12 +307,22 @@ impl GateApi {
             return None;
         }
         last.reused += 1;
+        // The same Application: the view of that read still holds.
+        if let Some(view) = &mut last.view {
+            view.taken_at = now_ms();
+        }
         Some(last.why.clone())
     }
 
-    /// Keep what a full read decided for `gate`: why it waits, or nothing
-    /// when it was answered.
-    fn remember_read(&self, gate: &PendingGate, application: &Application, verdict: &Judgement) {
+    /// Keep what a full read decided for `gate`: why it waits and the view
+    /// of it, or nothing when it was answered.
+    fn remember_read(
+        &self,
+        gate: &PendingGate,
+        application: &Application,
+        verdict: &Judgement,
+        view: Option<Value>,
+    ) {
         let key = Self::wait_key(gate);
         let mut last_read = self.last_read.lock().unwrap_or_else(|p| p.into_inner());
         match verdict {
@@ -317,6 +333,7 @@ impl GateApi {
                         resource_version: application.metadata.resource_version.clone(),
                         why: why.clone(),
                         reused: 0,
+                        view: view.map(Snapshot::now),
                     },
                 );
             }
@@ -326,17 +343,30 @@ impl GateApi {
         }
     }
 
-    /// Forget the notes and reads of waits that are no longer open.
+    /// Forget the notes and reads of waits that are no longer open. A wait
+    /// with a read here closed without the plugin answering it (it expired,
+    /// a person rejected it, its Run was cancelled): keep its last view for
+    /// the step panel ([`Snapshots::close`]).
     fn forget_closed_waits(&self, gates: &[PendingGate]) {
-        let open: std::collections::HashSet<String> = gates.iter().map(Self::wait_key).collect();
+        let open: std::collections::HashSet<WaitId> = gates.iter().map(Self::wait_key).collect();
         self.noted
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .retain(|k, _| open.contains(k));
+        let mut closed = Vec::new();
         self.last_read
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .retain(|k, _| open.contains(k));
+            .retain(|k, last| {
+                let keep = open.contains(k);
+                if !keep {
+                    closed.push((k.clone(), last.view.take()));
+                }
+                keep
+            });
+        for (id, view) in closed {
+            self.snapshots.close(&id, view);
+        }
     }
 
     fn token(&self) -> Result<String, BrokerError> {
@@ -551,7 +581,10 @@ async fn resolve_one(broker: &Broker, api: &GateApi, gate: &PendingGate) -> Outc
                 Err(e) => return Outcome::Error(format!("reading `{app}`: {e}")),
             };
             let verdict = judge(&application, &managed, image);
-            api.remember_read(gate, &application, &verdict);
+            let view = matches!(verdict, Judgement::Wait { .. })
+                .then(|| serde_json::to_value(build_view(&application, &managed, None, image)).ok())
+                .flatten();
+            api.remember_read(gate, &application, &verdict, view);
             (verdict, Some(managed))
         }
     };
@@ -560,11 +593,12 @@ async fn resolve_one(broker: &Broker, api: &GateApi, gate: &PendingGate) -> Outc
     }
     // A pass or a fail always comes from a read in this pass.
     if let (Judgement::Pass { .. } | Judgement::Fail { .. }, Some(managed)) = (&verdict, &managed) {
+        let id = GateApi::wait_key(gate);
         // Kept at once without the Pods, so a panel that asks while the
         // tree is read already gets the view at resolution; then again with
         // them.
         if let Ok(view) = serde_json::to_value(build_view(&application, managed, None, image)) {
-            api.snapshots.put_resolved(&gate.run, &gate.attempt, view);
+            api.snapshots.put_resolved(&id, view);
         }
         let tree: Option<ApplicationTree> = broker
             .argocd_get(&format!("{path}/resource-tree"), &query)
@@ -574,7 +608,7 @@ async fn resolve_one(broker: &Broker, api: &GateApi, gate: &PendingGate) -> Outc
         if let Some(tree) = tree {
             let view = build_view(&application, managed, Some(&tree), image);
             if let Ok(view) = serde_json::to_value(view) {
-                api.snapshots.put_resolved(&gate.run, &gate.attempt, view);
+                api.snapshots.put_resolved(&id, view);
             }
         }
     }

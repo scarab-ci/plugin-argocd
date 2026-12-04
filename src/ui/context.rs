@@ -33,7 +33,9 @@ pub struct FrameContext {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct GateContext {
-    /// `open`, `passed`, `failed`, `expired` or `not_reached`.
+    /// `not_reached`, `open`, then one of `passed`, `failed`, `expired` or
+    /// `cancelled`. The plugin treats every state but `open` as over, so a
+    /// state core adds later reads as over too.
     pub state: String,
     /// Unix ms, once the gate resolved.
     #[serde(default)]
@@ -42,11 +44,14 @@ pub struct GateContext {
     pub inputs: Option<Value>,
 }
 
-/// The one wait a request is about: its Run and attempt, the gate's state
-/// and the `wait-live` inputs.
+/// The one wait a request is about: its Run, gate step and attempt, the
+/// gate's state and the `wait-live` inputs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wait {
     pub run: String,
+    /// The gate step's id. Attempt ids count per step, so the step is part
+    /// of what names the wait.
+    pub step: String,
     pub attempt: String,
     pub state: String,
     pub resolved_at: Option<i64>,
@@ -74,9 +79,10 @@ impl FrameContext {
         Ok(ctx)
     }
 
-    /// The wait the step panel shows: `None` without the gate's `app` and
-    /// `image` inputs (another place, the wait not reached yet, or another
-    /// plugin's gate).
+    /// The wait the step panel shows: `None` without the gate step, its
+    /// attempt, or its `app` and `image` inputs (another place, the wait not
+    /// reached yet, another plugin's gate, or inputs core left out because
+    /// the context was too long).
     pub fn wait(&self) -> Option<Wait> {
         if self.point != "step_panel" {
             return None;
@@ -86,6 +92,7 @@ impl FrameContext {
         let text = |k: &str| inputs.get(k)?.as_str().map(str::to_string);
         Some(Wait {
             run: self.run.clone(),
+            step: self.step.clone().filter(|s| !s.is_empty())?,
             attempt: self.attempt.clone().filter(|a| !a.is_empty())?,
             state: gate.state.clone(),
             resolved_at: gate.resolved_at,
@@ -112,7 +119,10 @@ mod tests {
             "later": "ignored"
         });
         let wait = FrameContext::decode(&encode(&ctx)).unwrap().wait().unwrap();
-        assert_eq!((wait.run.as_str(), wait.attempt.as_str()), ("r1", "a1"));
+        assert_eq!(
+            (wait.run.as_str(), wait.step.as_str(), wait.attempt.as_str()),
+            ("r1", "live", "a1")
+        );
         assert_eq!((wait.app.as_str(), wait.image.as_str()), ("web", "x:1"));
 
         let padded = base64::engine::general_purpose::URL_SAFE.encode(ctx.to_string());
@@ -125,6 +135,14 @@ mod tests {
         assert_eq!(
             FrameContext::decode(&encode(&not_reached)).unwrap().wait(),
             None
+        );
+
+        let mut no_step = ctx.clone();
+        no_step.as_object_mut().unwrap().remove("step");
+        assert_eq!(
+            FrameContext::decode(&encode(&no_step)).unwrap().wait(),
+            None,
+            "a wait is named by its step too"
         );
     }
 
