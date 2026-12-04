@@ -82,20 +82,6 @@ impl UiState {
         }
     }
 
-    /// Argo CD's page of an Application, when the admin set its address.
-    fn argocd_url(&self, view: &Value) -> Option<String> {
-        let base = self.argocd_ui_url.as_deref()?;
-        let name = view.get("app_name")?.as_str().filter(|n| !n.is_empty())?;
-        Some(match view.get("app_namespace").and_then(Value::as_str) {
-            Some(ns) if !ns.is_empty() => format!(
-                "{base}/applications/{}/{}",
-                encode_component(ns),
-                encode_component(name)
-            ),
-            _ => format!("{base}/applications/{}", encode_component(name)),
-        })
-    }
-
     /// The view of `app` for `image`, read at most once per [`VIEW_CACHE`].
     async fn read(&self, app: &str, image: &str) -> Read {
         let key = (app.to_string(), image.to_string());
@@ -117,6 +103,51 @@ impl UiState {
         }
         cache.insert(key, (Instant::now(), read.clone()));
         read
+    }
+}
+
+/// Argo CD's page of the Application a view is about, under `base` (the
+/// admin's `ARGOCD_UI_URL`); `None` without one.
+pub fn argocd_link(base: Option<&str>, view: &Value) -> Option<String> {
+    let base = base?;
+    let name = view.get("app_name")?.as_str().filter(|n| !n.is_empty())?;
+    Some(match view.get("app_namespace").and_then(Value::as_str) {
+        Some(ns) if !ns.is_empty() => format!(
+            "{base}/applications/{}/{}",
+            encode_component(ns),
+            encode_component(name)
+        ),
+        _ => format!("{base}/applications/{}", encode_component(name)),
+    })
+}
+
+/// One `/ui/api/status` answer.
+pub struct StatusBody<'a> {
+    pub wait: &'a Wait,
+    pub argocd_url: Option<String>,
+    /// The view shown: fresh, kept, or the last one read.
+    pub view: Option<&'a Value>,
+    /// When `view` was read (Unix ms).
+    pub observed_at: Option<i64>,
+    /// Which kept view it is, and when it was taken.
+    pub kept: Option<(Kept, i64)>,
+    /// Why there is no fresh view: `{kind, …}`, or null.
+    pub error: Value,
+}
+
+impl StatusBody<'_> {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "v": 1,
+            "gate": { "state": self.wait.state, "resolved_at": self.wait.resolved_at },
+            "app": self.wait.app,
+            "image": self.wait.image,
+            "argocd_url": self.argocd_url,
+            "observed_at": self.observed_at,
+            "kept": self.kept.map(|(k, at)| json!({ "kind": k.as_str(), "taken_at": at })),
+            "error": self.error,
+            "view": self.view,
+        })
     }
 }
 
@@ -156,6 +187,17 @@ async fn read_view(broker: &Broker, app: &str, image: &str) -> Read {
 
 /// The panel's routes.
 pub fn router(state: UiState) -> Router {
+    page_router()
+        .route("/ui/api/status", get(status))
+        .fallback(|| async {
+            json_response(StatusCode::NOT_FOUND, json!({ "error": "not_found" }))
+        })
+        .with_state(state)
+}
+
+/// The page's three files, the same for every wait. [`router`] serves
+/// them, and so does the preview (`examples/preview.rs`).
+pub fn page_router<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
         .route(
             "/ui/step.html",
@@ -169,11 +211,6 @@ pub fn router(state: UiState) -> Router {
             "/ui/style.css",
             get(|h: HeaderMap| async move { asset(&h, STYLE_CSS, "text/css; charset=utf-8") }),
         )
-        .route("/ui/api/status", get(status))
-        .fallback(|| async {
-            json_response(StatusCode::NOT_FOUND, json!({ "error": "not_found" }))
-        })
-        .with_state(state)
 }
 
 /// Serve the panel on `port` until `stop` turns true.
@@ -269,21 +306,21 @@ async fn status(State(state): State<UiState>, headers: HeaderMap) -> Response {
 /// The body for one wait: the kept view once the gate resolved, else a
 /// fresh read.
 async fn answer(state: &UiState, wait: &Wait) -> Value {
-    let gate = json!({ "state": wait.state, "resolved_at": wait.resolved_at });
-    let body = |view: Option<&Value>, observed_at: Option<i64>, kept: Value, error: Value| {
-        json!({
-            "v": 1,
-            "gate": gate,
-            "app": wait.app,
-            "image": wait.image,
-            "argocd_url": view.and_then(|v| state.argocd_url(v)),
-            "observed_at": observed_at,
-            "kept": kept,
-            "error": error,
-            "view": view,
-        })
+    let body = |view: Option<&Value>,
+                observed_at: Option<i64>,
+                kept: Option<(Kept, i64)>,
+                error: Value| {
+        StatusBody {
+            wait,
+            argocd_url: view.and_then(|v| argocd_link(state.argocd_ui_url.as_deref(), v)),
+            view,
+            observed_at,
+            kept,
+            error,
+        }
+        .to_json()
     };
-    let kept = |s: &Snapshot, k: Kept| json!({ "kind": k.as_str(), "taken_at": s.taken_at });
+    let kept = |s: &Snapshot, k: Kept| Some((k, s.taken_at));
 
     // A view the gate pass kept when it answered: whatever the state says,
     // the wait is over.
@@ -303,7 +340,7 @@ async fn answer(state: &UiState, wait: &Wait) -> Value {
                 kept(&s, Kept::LastSeen),
                 Value::Null,
             ),
-            None => body(None, None, Value::Null, json!({ "kind": "no_snapshot" })),
+            None => body(None, None, None, json!({ "kind": "no_snapshot" })),
         };
     }
     match state.read(&wait.app, &wait.image).await {
@@ -311,11 +348,11 @@ async fn answer(state: &UiState, wait: &Wait) -> Value {
             state
                 .snapshots
                 .put_last_seen(&wait.run, &wait.attempt, view.clone());
-            body(Some(&view), Some(now_ms()), Value::Null, Value::Null)
+            body(Some(&view), Some(now_ms()), None, Value::Null)
         }
         Read::Failed(error) => match state.snapshots.last_seen(&wait.run, &wait.attempt) {
-            Some(s) => body(Some(&s.view), Some(s.taken_at), Value::Null, error),
-            None => body(None, None, Value::Null, error),
+            Some(s) => body(Some(&s.view), Some(s.taken_at), None, error),
+            None => body(None, None, None, error),
         },
     }
 }

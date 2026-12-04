@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Argo CD step panel: preview</title>
+<!--
+  A stand-in for Scarab's Run page, served by `cargo run --example preview`.
+  It mounts the step panel as Scarab does: a sandboxed iframe with an opaque
+  origin, `scarab:ready` answered with `scarab:context` (the theme tokens of
+  Scarab's Mono palette and a token that names the preview state), the
+  height the frame asks for, and `scarab:open-link` only to the connection's
+  origin. Query: ?state=progressing&theme=light&width=desktop
+-->
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { background: var(--carapace-black); color: var(--soft-white); font: var(--t-body); }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 10px 20px; background: var(--pine-deep); border-bottom: 1px solid var(--border); }
+  .bar > span { font: var(--t-mono); color: var(--muted-sage); text-transform: uppercase; font-size: 11.5px; }
+  .seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; background: var(--emerald-surface); }
+  .seg button { border: 0; background: none; padding: 4px 9px; cursor: pointer; font: inherit; font-size: 12.5px; color: var(--sage); border-right: 1px solid var(--border-soft); }
+  .seg button:last-child { border-right: 0; }
+  .seg button[aria-pressed="true"] { background: var(--pine); color: var(--on-pine); }
+  .page { margin: 20px auto; max-width: 980px; padding: 0 20px; }
+  .page.phone { max-width: 390px; padding: 0; }
+  .pane { background: var(--emerald-surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 16px 18px 18px; }
+  .phone .pane { padding: 14px 12px 16px; }
+  .pane b { font: var(--t-label); }
+  .pane .m { font: var(--t-mono); color: var(--muted-sage); margin-left: 10px; }
+  .pspace { margin: 14px 0 0; border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
+  .plabel { padding: 4px 10px; border-bottom: 1px solid var(--border); font: var(--t-mono); font-size: 11.5px; color: var(--muted-sage); display: flex; justify-content: space-between; }
+  iframe { display: block; width: 100%; border: 0; height: 400px; }
+  .note { font: var(--t-mono); color: var(--muted-sage); margin-top: 8px; min-height: 18px; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <span>State</span>
+  <div class="seg" data-k="state">
+    <button data-v="waiting">Waiting for the revision</button><button data-v="syncing">Syncing</button><button data-v="progressing">Progressing</button><button data-v="live">Live</button><button data-v="sync_failed">Sync failed</button><button data-v="degraded">Degraded</button><button data-v="unreachable">Plugin unreachable</button>
+  </div>
+  <span>Theme</span>
+  <div class="seg" data-k="theme"><button data-v="light">Light</button><button data-v="dark">Dark</button></div>
+  <span>Width</span>
+  <div class="seg" data-k="width"><button data-v="desktop">Desktop</button><button data-v="phone">Phone</button></div>
+</div>
+<div class="page" id="page">
+  <div class="pane">
+    <b>live</b><span class="m">plugin:argocd-prod/wait-live</span>
+    <section class="pspace">
+      <div class="plabel"><span>argocd-prod · plugin</span><span id="h"></span></div>
+      <iframe id="frame" title="argocd-prod plugin" sandbox="allow-scripts" referrerpolicy="no-referrer" allow="" src="/ui/step.html"></iframe>
+    </section>
+    <div class="note" id="note"></div>
+  </div>
+</div>
+<script>
+"use strict";
+// Scarab's Mono palette (ui/scarab-web-ui/src/styles.css), as the Run page
+// reads it from its computed style.
+const SHARED = {
+  "--t-title": '600 20.5px/1.3 "Inter", system-ui, -apple-system, sans-serif',
+  "--t-label": '600 13.5px/1.5 "Inter", system-ui, -apple-system, sans-serif',
+  "--t-body": '400 13.5px/1.5 "Inter", system-ui, -apple-system, sans-serif',
+  "--t-mono": '500 12.5px/1.5 "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
+  "--font-display": '"Space Grotesk", "Inter", system-ui, sans-serif',
+  "--font-ui": '"Inter", system-ui, -apple-system, sans-serif',
+  "--font-mono": '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
+  "--radius": "5px", "--radius-sm": "3px", "--radius-lg": "7px",
+  "--ease-out": "cubic-bezier(0.23, 1, 0.32, 1)",
+};
+const TOKENS = {
+  light: {
+    "--carapace-black": "#f4f4f4", "--pine-deep": "#ebebeb", "--pine": "#1a1a1a",
+    "--emerald-surface": "#ffffff", "--emerald-elevated": "#ffffff",
+    "--terminal": "#111111", "--terminal-elev": "#1c1c1c", "--terminal-ink": "#d6d6d6", "--terminal-line": "#333333",
+    "--terminal-dim": "#9a9a9a", "--terminal-cursor": "#e6e6e6", "--terminal-accent": "#f2f2f2",
+    "--emerald": "#262626", "--emerald-bright": "#000000", "--pine-hover": "#3d3d3d",
+    "--copper": "#6e6e6e", "--border-copper": "rgba(0, 0, 0, 0.26)",
+    "--soft-white": "#171717", "--display-ink": "#050505", "--sage": "#4f4f4f", "--muted-sage": "#808080", "--on-pine": "#f5f5f5",
+    "--border": "#dedede", "--border-soft": "#ebebeb", "--dot": "rgba(0, 0, 0, 0.05)",
+    "--ok": "#44795b", "--running": "#3e7588", "--run": "#a59145", "--danger": "#a45951", "--badge-ink": "#f7f7f7",
+    "--warn": "#8b683c", "--border-warn": "rgba(139, 104, 60, 0.5)", "--ok-ink": "#396e51", "--running-ink": "#336a7d",
+  },
+  dark: {
+    "--carapace-black": "#0f0f0f", "--pine-deep": "#1a1a1a", "--pine": "#e8e8e8",
+    "--emerald-surface": "#171717", "--emerald-elevated": "#1f1f1f",
+    "--terminal": "#0a0a0a", "--terminal-elev": "#171717", "--terminal-ink": "#bdbdbd", "--terminal-line": "#2e2e2e",
+    "--terminal-dim": "#8a8a8a", "--terminal-cursor": "#e6e6e6", "--terminal-accent": "#f2f2f2",
+    "--emerald": "#e6e6e6", "--emerald-bright": "#ffffff", "--pine-hover": "#ffffff",
+    "--copper": "#9c9c9c", "--border-copper": "rgba(255, 255, 255, 0.26)",
+    "--soft-white": "#f2f2f2", "--display-ink": "#ffffff", "--sage": "#b3b3b3", "--muted-sage": "#7a7a7a", "--on-pine": "#111111",
+    "--border": "#333333", "--border-soft": "#262626", "--dot": "rgba(255, 255, 255, 0.05)",
+    "--ok": "#639a7a", "--running": "#5e96a9", "--run": "#c9b468", "--danger": "#c77970", "--badge-ink": "#0d0d0d",
+    "--warn": "#ac885b", "--border-warn": "rgba(172, 136, 91, 0.42)", "--ok-ink": "#74ab8b", "--running-ink": "#6fa7ba",
+  },
+};
+// Where each preview state leaves the gate.
+const GATE = { live: "passed", sync_failed: "failed", degraded: "failed" };
+// The Argo CD connection's origin: the only place open-link may go.
+const LINK_ORIGINS = ["https://argocd.example.com"];
+
+const q = new URLSearchParams(location.search);
+const ui = { state: q.get("state") || "progressing", theme: q.get("theme") || "light", width: q.get("width") || "desktop" };
+const frame = document.getElementById("frame");
+
+function tokens() { return Object.assign({}, SHARED, TOKENS[ui.theme]); }
+
+function paint() {
+  const t = tokens();
+  for (const k in t) document.documentElement.style.setProperty(k, t[k]);
+  document.documentElement.style.colorScheme = ui.theme;
+  document.getElementById("page").classList.toggle("phone", ui.width === "phone");
+  document.querySelectorAll(".seg").forEach((seg) =>
+    seg.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(ui[seg.dataset.k] === b.dataset.v))));
+}
+
+function sendContext() {
+  const gate = GATE[ui.state] || "open";
+  frame.contentWindow.postMessage({
+    type: "scarab:context", v: 1,
+    context: {
+      point: "step_panel",
+      run: { id: "preview-run", status: gate === "failed" ? "failed" : "running" },
+      step: { id: "live", status: gate === "open" ? "waiting" : gate, gate_state: gate },
+      theme: { mode: ui.theme, palette: "mono", tokens: tokens() },
+      token: "preview-" + ui.state,
+      token_expires_at: Date.now() + 3600 * 1000,
+    },
+  }, "*");
+}
+
+addEventListener("message", (e) => {
+  if (e.source !== frame.contentWindow) return;
+  const m = e.data || {};
+  if (m.v !== 1) return;
+  if (m.type === "scarab:ready") sendContext();
+  if (m.type === "scarab:resize" && typeof m.height === "number") {
+    const h = Math.min(1200, Math.max(80, Math.round(m.height)));
+    frame.style.height = h + "px";
+    document.getElementById("h").textContent = h + " px";
+  }
+  if (m.type === "scarab:open-link" && typeof m.url === "string") {
+    let ok = false;
+    try { ok = LINK_ORIGINS.includes(new URL(m.url).origin); } catch (_) {}
+    document.getElementById("note").textContent = ok ? "open-link: " + m.url : "open-link refused: " + m.url;
+  }
+});
+frame.addEventListener("load", sendContext);
+
+document.querySelectorAll(".seg").forEach((seg) => seg.addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  ui[seg.dataset.k] = b.dataset.v;
+  const u = new URL(location);
+  u.searchParams.set(seg.dataset.k, b.dataset.v);
+  history.replaceState(null, "", u);
+  paint();
+  sendContext();
+}));
+paint();
+</script>
+</body>
+</html>
