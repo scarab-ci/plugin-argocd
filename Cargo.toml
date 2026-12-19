@@ -64,7 +64,10 @@ sha2 = { version = "0.10" }
 # so the fake applies `manifest.json` as core does. Test-only: none of these
 # is linked into the plugin binary.
 #
-# Scarab v0.13.0, the first release whose manifest has `ui` and `links`.
-scarab-plugin = { git = "https://github.com/thulasi-ram/scarab-ci", tag = "v0.13.0" }
+# The head of core PR #333, the first `scarab-plugin` whose manifest reads a
+# slot's `multiple` and a link slot's `per_connection_of` (named
+# connections). Re-pin to the tag of the core release that ships named
+# connections before releasing this plugin.
+scarab-plugin = { git = "https://github.com/thulasi-ram/scarab-ci", rev = "9285dcda5ff5784a738c680572ceeff631908ee1" }
 axum = { version = "0.8", features = ["json"] }
 tower = { version = "0.5", features = ["util"] }
