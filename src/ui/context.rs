@@ -2,7 +2,8 @@
 //! the `x-scarab-frame-context` header: base64url of a JSON object naming
 //! the Run, the place, the gate step and attempt, and the gate's state.
 //! The gate's `inputs` (`app`, `image`) are there only once the wait is
-//! reached, and only for this installation's own gate.
+//! reached, and only for this installation's own gate. Its `connections`
+//! name the Argo CD the Run chose for it (`default` when absent).
 //!
 //! Only core can send it: the plugin's port admits the Scarab server and
 //! nothing else, and core never forwards a header of the viewer's.
@@ -45,6 +46,11 @@ pub struct GateContext {
     /// Core left `inputs` out because the context would have been too long.
     #[serde(default)]
     pub inputs_omitted: bool,
+    /// The connection the Run chose in each connection slot; a slot absent
+    /// from it, or the whole field (a server before named connections),
+    /// means `default`.
+    #[serde(default)]
+    pub connections: Option<std::collections::BTreeMap<String, String>>,
 }
 
 /// The one wait a request is about: its Run, gate step and attempt, the
@@ -60,6 +66,8 @@ pub struct Wait {
     pub resolved_at: Option<i64>,
     pub app: String,
     pub image: String,
+    /// The `argocd` connection the gate chose: the Argo CD to read.
+    pub connection: String,
 }
 
 impl FrameContext {
@@ -101,6 +109,7 @@ impl FrameContext {
             resolved_at: gate.resolved_at,
             app: text("app")?,
             image: text("image")?,
+            connection: crate::connections::chosen(gate.connections.as_ref()).to_string(),
         })
     }
 }
@@ -127,6 +136,15 @@ mod tests {
             ("r1", "live", "a1")
         );
         assert_eq!((wait.app.as_str(), wait.image.as_str()), ("web", "x:1"));
+        assert_eq!(
+            wait.connection, "default",
+            "a gate that names none reads `default`"
+        );
+
+        let mut qa = ctx.clone();
+        qa["gate"]["connections"] = serde_json::json!({ "argocd": "qa" });
+        let wait = FrameContext::decode(&encode(&qa)).unwrap().wait().unwrap();
+        assert_eq!(wait.connection, "qa");
 
         let padded = base64::engine::general_purpose::URL_SAFE.encode(ctx.to_string());
         assert!(FrameContext::decode(&padded).is_ok());

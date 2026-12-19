@@ -1,8 +1,13 @@
 //! The CredentialBroker, as a Plugin reaches it (ADR-0072 §5, §11): the one
 //! address its network allows. Identity lives under `/_scarab/plugin/v1`;
-//! Argo CD is read through the broker's proxy at
-//! `/_scarab/plugin/v1/connections/argocd/…`, which adds the Argo token —
+//! Argo CD is read through the broker's proxy, which adds the Argo token —
 //! this process never holds it.
+//!
+//! The `argocd` slot may hold several named connections, one per Argo CD
+//! (ADR 0097). Each is read at its own base URL,
+//! `/_scarab/plugin/v1/slots/argocd/connections/<name>/…`, through an
+//! [`Argo`] client bound to that name ([`Broker::argocd`]). The plugin calls
+//! the named route for `default` too.
 //!
 //! The broker token is a projected ServiceAccount token that the kubelet
 //! rotates in place (audience `scarab-broker`, ten-minute TTL), so it is
@@ -19,6 +24,9 @@ use serde::Deserialize;
 pub const BROKER_PREFIX: &str = "/_scarab/plugin/v1";
 /// The manifest's connection slot for Argo CD (`manifest.json`).
 pub const ARGOCD_SLOT: &str = "argocd";
+/// The connection a step that names none uses, and each binding made before
+/// a slot could hold several.
+pub const DEFAULT_CONNECTION: &str = "default";
 /// The largest body read from the broker's own routes (`/whoami`).
 const MAX_BROKER_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// The largest Argo CD response read through the proxy. Managed resources
@@ -81,6 +89,51 @@ pub struct WhoAmI {
     pub principal: String,
     #[serde(default)]
     pub capabilities: Vec<String>,
+    /// The connections bound in each connection slot, sorted by name. A
+    /// slot with none bound, or absent, holds none.
+    #[serde(default)]
+    pub connections: std::collections::BTreeMap<String, Vec<BoundConnection>>,
+}
+
+/// One connection `whoami` lists in a slot.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct BoundConnection {
+    pub name: String,
+    /// The broker refuses its calls until an org admin resumes it.
+    #[serde(default)]
+    pub suspended: bool,
+}
+
+/// A connection's name, checked to be a DNS-1123 label (1-63 of `a-z`,
+/// `0-9` and `-`, a letter or digit at each end), as core binds it. Only a
+/// checked name is put in a broker path.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ConnectionName(String);
+
+impl ConnectionName {
+    pub fn parse(name: &str) -> Result<Self, String> {
+        let b = name.as_bytes();
+        let ok = (1..=63).contains(&b.len())
+            && b.iter()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+            && b[0] != b'-'
+            && b[b.len() - 1] != b'-';
+        if ok {
+            Ok(Self(name.to_string()))
+        } else {
+            Err(format!("{name:?} is not a connection name"))
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for ConnectionName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 /// A client of the broker.
@@ -217,26 +270,53 @@ impl Broker {
         self.get_json("/whoami").await
     }
 
-    fn argocd_url(&self, argo_path: &str, query: &[(&str, &str)]) -> String {
-        self.url(&format!(
-            "/connections/{ARGOCD_SLOT}{argo_path}{}",
+    /// The client of the Argo CD behind connection `connection` of the
+    /// `argocd` slot.
+    pub fn argocd(&self, connection: &ConnectionName) -> Argo {
+        Argo {
+            broker: self.clone(),
+            connection: connection.clone(),
+        }
+    }
+}
+
+/// One Argo CD: a connection of the `argocd` slot, read through the broker.
+/// Every request names the connection in its path, so the broker never sends
+/// it to another Argo CD.
+#[derive(Clone)]
+pub struct Argo {
+    broker: Broker,
+    connection: ConnectionName,
+}
+
+impl Argo {
+    /// The connection it reads.
+    pub fn connection(&self) -> &ConnectionName {
+        &self.connection
+    }
+
+    fn url(&self, argo_path: &str, query: &[(&str, &str)]) -> String {
+        self.broker.url(&format!(
+            "/slots/{ARGOCD_SLOT}/connections/{}{argo_path}{}",
+            self.connection,
             query_string(query)
         ))
     }
 
     /// A read of Argo CD's API through the broker. Only the paths and query
     /// keys `manifest.json` lists get through.
-    pub async fn argocd_get<T: DeserializeOwned>(
+    pub async fn get<T: DeserializeOwned>(
         &self,
         argo_path: &str,
         query: &[(&str, &str)],
     ) -> Result<T, BrokerError> {
-        let resp = self
+        let b = &self.broker;
+        let resp = b
             .send(
-                self.http
-                    .get(self.argocd_url(argo_path, query))
+                b.http
+                    .get(self.url(argo_path, query))
                     .header(reqwest::header::ACCEPT, "application/json"),
-                Some(self.request_timeout),
+                Some(b.request_timeout),
             )
             .await?;
         let bytes = read_capped(resp, MAX_ARGOCD_BODY_BYTES, false).await?;
@@ -245,13 +325,13 @@ impl Broker {
 
     /// A long-lived read (Argo's watch stream): no total timeout — the
     /// caller bounds it by idleness, and the broker cuts it on a kill.
-    pub async fn argocd_stream(
+    pub async fn stream(
         &self,
         argo_path: &str,
         query: &[(&str, &str)],
     ) -> Result<reqwest::Response, BrokerError> {
-        self.send(self.http.get(self.argocd_url(argo_path, query)), None)
-            .await
+        let b = &self.broker;
+        b.send(b.http.get(self.url(argo_path, query)), None).await
     }
 }
 
@@ -289,6 +369,27 @@ async fn read_capped(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_connection_name_is_a_dns_1123_label() {
+        for ok in ["default", "qa", "prod-eu", "a", "0", &"a".repeat(63)] {
+            assert!(ConnectionName::parse(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "",
+            "-qa",
+            "qa-",
+            "QA",
+            "q_a",
+            "q.a",
+            "q/a",
+            "..",
+            "q%2fa",
+            &"a".repeat(64),
+        ] {
+            assert!(ConnectionName::parse(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn query_values_are_percent_encoded() {

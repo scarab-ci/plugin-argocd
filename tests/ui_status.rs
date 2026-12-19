@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 use scarab_plugin_argocd::broker::Broker;
+use scarab_plugin_argocd::connections::Connections;
 use scarab_plugin_argocd::gates::GateApi;
 use scarab_plugin_argocd::snapshot::Snapshots;
 use scarab_plugin_argocd::standby;
@@ -33,7 +34,7 @@ const REV: &str = "c7d2f18e4b9a20d6f1c3e5a7b9d0f2e4a6c8b1d3";
 struct World {
     fake: FakeArgo,
     fb: FakeBroker,
-    broker: Broker,
+    connections: Connections,
     base: String,
     snapshots: Snapshots,
     router: axum::Router,
@@ -49,13 +50,16 @@ impl World {
             Duration::from_secs(5),
         )
         .unwrap();
+        let connections = Connections::new(broker);
+        connections.refresh().await.unwrap();
         let snapshots = Snapshots::new(None);
         // Every request reads Argo CD: the tests change it between them.
-        let state = UiState::new(broker.clone(), snapshots.clone()).with_view_cache(Duration::ZERO);
+        let state =
+            UiState::new(connections.clone(), snapshots.clone()).with_view_cache(Duration::ZERO);
         Self {
             fake,
             fb,
-            broker,
+            connections,
             base,
             snapshots,
             router: ui::router(state),
@@ -349,7 +353,9 @@ async fn a_resolved_gate_answers_the_view_kept_when_the_plugin_answered_it() {
         ATTEMPT,
         json!({ "app": "payments-api", "image": NEW }),
     )];
-    let report = standby::gates_once(&w.broker, &w.gate_api()).await.unwrap();
+    let report = standby::gates_once(&w.connections, &w.gate_api())
+        .await
+        .unwrap();
     assert_eq!(report.released, [format!("{RUN}/live")], "{report:?}");
 
     // Argo CD moves on after the gate passed.
@@ -407,7 +413,9 @@ async fn two_wait_live_steps_of_one_run_keep_a_view_each() {
             json!({ "app": "billing-api", "image": NEW }),
         ),
     ];
-    let report = standby::gates_once(&w.broker, &w.gate_api()).await.unwrap();
+    let report = standby::gates_once(&w.connections, &w.gate_api())
+        .await
+        .unwrap();
     assert_eq!(report.released, [format!("{RUN}/api-live")], "{report:?}");
     assert_eq!(report.failed, [format!("{RUN}/billing-live")], "{report:?}");
 
@@ -444,12 +452,12 @@ async fn a_wait_that_expires_unread_keeps_the_gate_pass_view() {
         json!({ "app": "payments-api", "image": NEW }),
     )];
     let api = w.gate_api();
-    let report = standby::gates_once(&w.broker, &api).await.unwrap();
+    let report = standby::gates_once(&w.connections, &api).await.unwrap();
     assert_eq!(report.waiting, [format!("{RUN}/live")], "{report:?}");
 
     // The gate expires; no panel read it while it was open.
     w.fb.lock().pending.clear();
-    standby::gates_once(&w.broker, &api).await.unwrap();
+    standby::gates_once(&w.connections, &api).await.unwrap();
     let (_, live) = each_state().remove(3);
     w.fake.put_app("argocd", "payments-api", live);
     let before = w.proxied();
@@ -477,7 +485,7 @@ async fn a_refused_answer_keeps_the_last_read_that_left_the_wait_open() {
         json!({ "app": "payments-api", "image": NEW }),
     )];
     let api = w.gate_api();
-    let report = standby::gates_once(&w.broker, &api).await.unwrap();
+    let report = standby::gates_once(&w.connections, &api).await.unwrap();
     assert_eq!(report.waiting, [format!("{RUN}/live")], "{report:?}");
 
     // Argo CD reports it live, but the gate API refuses the answer: the
@@ -485,14 +493,14 @@ async fn a_refused_answer_keeps_the_last_read_that_left_the_wait_open() {
     let (_, live) = each_state().remove(3);
     w.fake.put_app("argocd", "payments-api", live);
     w.fb.lock().release_status.insert("live".into(), 409);
-    let report = standby::gates_once(&w.broker, &api).await.unwrap();
+    let report = standby::gates_once(&w.connections, &api).await.unwrap();
     assert_eq!(report.errors.len(), 1, "{report:?}");
     assert!(report.released.is_empty(), "{report:?}");
 
     // The wait is no longer listed: the plugin keeps the view of its last
     // read that left it waiting, as for any wait it did not answer.
     w.fb.lock().pending.clear();
-    standby::gates_once(&w.broker, &api).await.unwrap();
+    standby::gates_once(&w.connections, &api).await.unwrap();
     let (status, body) = w.status("expired").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["kept"]["kind"], "last_seen", "{body}");

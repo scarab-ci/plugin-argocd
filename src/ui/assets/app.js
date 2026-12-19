@@ -392,6 +392,12 @@
     } else if (problem.kind === "bad_app") {
       title = "The gate's app input is not an Argo CD Application name.";
       detail = "";
+    } else if (problem.kind === "connection_suspended") {
+      title = "The Argo CD connection " + (problem.connection || "") + " is suspended.";
+      detail = "The plugin reads it again once an org admin resumes it.";
+    } else if (problem.kind === "connection_unknown") {
+      title = "The plugin has no Argo CD connection " + (problem.connection || "") + ".";
+      detail = "It reads its list of connections again every minute.";
     } else if (problem.kind === "no_snapshot") {
       title = "The plugin kept no view of this gate.";
       detail = "It keeps the view it reads when it answers a gate, or the last one read while the gate was open.";
