@@ -11,9 +11,10 @@
 //!   them, and they hold nothing secret.
 //! - `GET /ui/api/status`: the view of one wait ([`crate::view`]), for the
 //!   wait core names in the `x-scarab-frame-context` header ([`context`]).
-//!   While the gate is open it is read from Argo CD (through the broker; one
-//!   read per Application and image every [`VIEW_CACHE`], however many
-//!   viewers poll). Once the gate's state is anything but `open`, it is the
+//!   While the gate is open it is read from the Argo CD of the connection
+//!   the gate chose (through the broker; one read per connection,
+//!   Application and image every [`VIEW_CACHE`], however many viewers
+//!   poll). Once the gate's state is anything but `open`, it is the
 //!   view kept when the gate pass answered the wait, else the last one read
 //!   while it was open ([`crate::snapshot`]): never Argo CD's state now. A
 //!   wait is named by its Run, gate step and attempt.
@@ -41,7 +42,8 @@ use serde_json::{json, Value};
 use tokio::sync::watch;
 
 use crate::argo::{application_ref, Application, ApplicationTree, ManagedResources};
-use crate::broker::{encode_component, Broker, BrokerError};
+use crate::broker::{encode_component, Argo, BrokerError};
+use crate::connections::{Connections, Lookup};
 use crate::snapshot::{now_ms, Kept, Snapshot, Snapshots, WaitId};
 use crate::view::build_view;
 use context::{FrameContext, Wait, FRAME_CONTEXT_HEADER};
@@ -78,15 +80,16 @@ pub const FONTS: [(&str, &[u8]); 3] = [
 /// What the panel's server shares across requests.
 #[derive(Clone)]
 pub struct UiState {
-    broker: Broker,
+    connections: Connections,
     snapshots: Snapshots,
     /// How long one read answers every viewer ([`VIEW_CACHE`]).
     cache_for: Duration,
     cache: Arc<Mutex<ReadCache>>,
 }
 
-/// Each `(app, image)` read, and when it was made.
-type ReadCache = HashMap<(String, String), (Instant, Read)>;
+/// Each `(connection, app, image)` read, and when it was made. Keyed on the
+/// connection, so a gate is never answered with another Argo CD's read.
+type ReadCache = HashMap<(String, String, String), (Instant, Read)>;
 
 /// One read of an Application for an image: the view, or why there is none.
 #[derive(Clone)]
@@ -96,9 +99,9 @@ enum Read {
 }
 
 impl UiState {
-    pub fn new(broker: Broker, snapshots: Snapshots) -> Self {
+    pub fn new(connections: Connections, snapshots: Snapshots) -> Self {
         Self {
-            broker,
+            connections,
             snapshots,
             cache_for: VIEW_CACHE,
             cache: Arc::default(),
@@ -112,9 +115,24 @@ impl UiState {
         self
     }
 
-    /// The view of `app` for `image`, read at most once per [`VIEW_CACHE`].
-    async fn read(&self, app: &str, image: &str) -> Read {
-        let key = (app.to_string(), image.to_string());
+    /// The view of `app` for `image` in the Argo CD of `connection`, read at
+    /// most once per [`VIEW_CACHE`]. A suspended or unknown connection is not
+    /// read.
+    async fn read(&self, connection: &str, app: &str, image: &str) -> Read {
+        let argo = match self.connections.get(connection) {
+            Lookup::Ready(argo) => argo,
+            Lookup::Suspended => {
+                return Read::Failed(
+                    json!({ "kind": "connection_suspended", "connection": connection }),
+                )
+            }
+            Lookup::Unknown => {
+                return Read::Failed(
+                    json!({ "kind": "connection_unknown", "connection": connection }),
+                )
+            }
+        };
+        let key = (connection.to_string(), app.to_string(), image.to_string());
         {
             let cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
             if let Some((at, read)) = cache.get(&key) {
@@ -123,7 +141,7 @@ impl UiState {
                 }
             }
         }
-        let read = read_view(&self.broker, app, image).await;
+        let read = read_view(&argo, app, image).await;
         let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
         if cache.len() >= MAX_CACHED {
             cache.retain(|_, (at, _)| at.elapsed() < self.cache_for);
@@ -166,7 +184,7 @@ impl StatusBody<'_> {
 
 /// Read the Application, its managed resources and its resource tree, and
 /// build the view. A tree that cannot be read leaves the Pods unknown.
-async fn read_view(broker: &Broker, app: &str, image: &str) -> Read {
+async fn read_view(argo: &Argo, app: &str, image: &str) -> Read {
     let Some((namespace, name)) = application_ref(app) else {
         return Read::Failed(json!({ "kind": "bad_app" }));
     };
@@ -178,19 +196,17 @@ async fn read_view(broker: &Broker, app: &str, image: &str) -> Read {
         .into_iter()
         .collect();
     let path = format!("/api/v1/applications/{}", encode_component(name));
-    let application: Application = match broker.argocd_get(&path, &query).await {
+    let application: Application = match argo.get(&path, &query).await {
         Ok(a) => a,
         Err(e) => return unreachable(e),
     };
-    let managed: ManagedResources = match broker
-        .argocd_get(&format!("{path}/managed-resources"), &query)
-        .await
-    {
-        Ok(m) => m,
-        Err(e) => return unreachable(e),
-    };
-    let tree: Option<ApplicationTree> = broker
-        .argocd_get(&format!("{path}/resource-tree"), &query)
+    let managed: ManagedResources =
+        match argo.get(&format!("{path}/managed-resources"), &query).await {
+            Ok(m) => m,
+            Err(e) => return unreachable(e),
+        };
+    let tree: Option<ApplicationTree> = argo
+        .get(&format!("{path}/resource-tree"), &query)
         .await
         .inspect_err(|e| tracing::debug!(error = %e, "argocd: resource tree not read"))
         .ok();
@@ -370,7 +386,7 @@ async fn answer(state: &UiState, wait: &Wait) -> Value {
             None => body(None, None, None, json!({ "kind": "no_snapshot" })),
         };
     }
-    match state.read(&wait.app, &wait.image).await {
+    match state.read(&wait.connection, &wait.app, &wait.image).await {
         Read::View(view) => {
             state.snapshots.put_last_seen(&id, view.clone());
             body(Some(&view), Some(now_ms()), None, Value::Null)

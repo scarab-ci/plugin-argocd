@@ -13,6 +13,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use scarab_plugin_argocd::broker::Broker;
+use scarab_plugin_argocd::connections::Connections;
 use scarab_plugin_argocd::gates::GateApi;
 use scarab_plugin_argocd::standby;
 use support::fake_argocd::{FakeAppSpec, FakeArgo};
@@ -82,16 +83,23 @@ fn the_route_matcher_reads_core_route_syntax() {
         "/v1/runs/{id}/gates/{step}/release",
         "/v1/runs/r1/gates/a/b/release"
     ));
-    let proxy = "/_scarab/plugin/v1/connections/argocd/{*rest}";
+    let proxy = "/_scarab/plugin/v1/slots/argocd/connections/{name}/{*rest}";
     assert!(fills(
         proxy,
-        "/_scarab/plugin/v1/connections/argocd/api/version"
+        "/_scarab/plugin/v1/slots/argocd/connections/qa/api/version"
     ));
-    assert!(!fills(proxy, "/_scarab/plugin/v1/connections/argocd"));
     assert!(!fills(
         proxy,
-        "/_scarab/plugin/v1/connections/other/api/version"
+        "/_scarab/plugin/v1/slots/argocd/connections/qa"
     ));
+    assert!(!fills(
+        proxy,
+        "/_scarab/plugin/v1/slots/other/connections/qa/api/version"
+    ));
+    assert!(
+        !fills(proxy, "/_scarab/plugin/v1/connections/argocd/api/version"),
+        "the short route for `default` is not the plugin's"
+    );
 }
 
 #[tokio::test]
@@ -121,10 +129,11 @@ async fn every_broker_call_of_a_check_and_a_gate_pass_is_a_route_of_the_fixture(
     ];
     let timeout = Duration::from_secs(5);
     let broker = Broker::new(&base, token_file("broker", "broker-token-1"), timeout).unwrap();
+    let connections = Connections::new(broker);
     let api = GateApi::new(&base, token_file("api", "api-token-1"), timeout).unwrap();
 
-    standby::check(&broker).await.expect("a passing check");
-    let report = standby::gates_once(&broker, &api).await.unwrap();
+    standby::check(&connections).await.expect("a passing check");
+    let report = standby::gates_once(&connections, &api).await.unwrap();
     assert_eq!(report.released, ["r1/live-web"], "{report:?}");
     assert_eq!(report.waiting, ["r1/live-api"], "{report:?}");
 
