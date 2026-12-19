@@ -230,9 +230,9 @@ dependencies = [
 
 [[package]]
 name = "cel"
-version = "0.15.0"
+version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "044e21070125024b84c8058036de182400bd99212cab3faa4f19566f7733b6dc"
+checksum = "0d7008e7aec1c7ea461e0c670b9d2aaf8fc8049ab10de26647a2065c7c9c5446"
 dependencies = [
  "antlr4rust",
  "base64",
@@ -1399,9 +1399,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "scarab-engine"
+version = "0.23.3"
+source = "git+https://github.com/thulasi-ram/scarab-ci?rev=9285dcda5ff5784a738c680572ceeff631908ee1#9285dcda5ff5784a738c680572ceeff631908ee1"
+dependencies = [
+ "async-trait",
+ "base64",
+ "scarab-pipeline",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "scarab-forge"
-version = "0.13.0"
-source = "git+https://github.com/thulasi-ram/scarab-ci?tag=v0.13.0#66d954e8d42a60f5c80cd9f6cfa2f2159eab11e9"
+version = "0.23.3"
+source = "git+https://github.com/thulasi-ram/scarab-ci?rev=9285dcda5ff5784a738c680572ceeff631908ee1#9285dcda5ff5784a738c680572ceeff631908ee1"
 dependencies = [
  "async-trait",
  "serde",
@@ -1410,12 +1425,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "scarab-identity"
+version = "0.23.3"
+source = "git+https://github.com/thulasi-ram/scarab-ci?rev=9285dcda5ff5784a738c680572ceeff631908ee1#9285dcda5ff5784a738c680572ceeff631908ee1"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
 name = "scarab-pipeline"
-version = "0.13.0"
-source = "git+https://github.com/thulasi-ram/scarab-ci?tag=v0.13.0#66d954e8d42a60f5c80cd9f6cfa2f2159eab11e9"
+version = "0.23.3"
+source = "git+https://github.com/thulasi-ram/scarab-ci?rev=9285dcda5ff5784a738c680572ceeff631908ee1#9285dcda5ff5784a738c680572ceeff631908ee1"
 dependencies = [
  "cel",
  "chrono",
+ "semver",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -1425,10 +1453,11 @@ dependencies = [
 
 [[package]]
 name = "scarab-plugin"
-version = "0.13.0"
-source = "git+https://github.com/thulasi-ram/scarab-ci?tag=v0.13.0#66d954e8d42a60f5c80cd9f6cfa2f2159eab11e9"
+version = "0.23.3"
+source = "git+https://github.com/thulasi-ram/scarab-ci?rev=9285dcda5ff5784a738c680572ceeff631908ee1#9285dcda5ff5784a738c680572ceeff631908ee1"
 dependencies = [
  "async-trait",
+ "regex",
  "scarab-pipeline",
  "scarab-project",
  "serde",
@@ -1456,11 +1485,13 @@ dependencies = [
 
 [[package]]
 name = "scarab-project"
-version = "0.13.0"
-source = "git+https://github.com/thulasi-ram/scarab-ci?tag=v0.13.0#66d954e8d42a60f5c80cd9f6cfa2f2159eab11e9"
+version = "0.23.3"
+source = "git+https://github.com/thulasi-ram/scarab-ci?rev=9285dcda5ff5784a738c680572ceeff631908ee1#9285dcda5ff5784a738c680572ceeff631908ee1"
 dependencies = [
  "async-trait",
+ "scarab-engine",
  "scarab-forge",
+ "scarab-identity",
  "serde",
  "thiserror",
 ]
