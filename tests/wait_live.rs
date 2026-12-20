@@ -17,6 +17,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use scarab_plugin_argocd::broker::Broker;
+use scarab_plugin_argocd::connections::Connections;
 use scarab_plugin_argocd::gates::GateApi;
 use scarab_plugin_argocd::standby;
 use support::fake_argocd::{FakeAppSpec, FakeArgo, FakeOperation};
@@ -41,7 +42,7 @@ fn spec(sync: &str, health: &str, operation: Option<FakeOperation>) -> FakeAppSp
 struct World {
     fake: FakeArgo,
     fb: FakeBroker,
-    broker: Broker,
+    connections: Connections,
     api: GateApi,
 }
 
@@ -58,7 +59,9 @@ async fn world(step: &str, key: &str) -> World {
     )];
     let timeout = Duration::from_secs(5);
     World {
-        broker: Broker::new(&base, token_file("broker", "broker-token-1"), timeout).unwrap(),
+        connections: Connections::new(
+            Broker::new(&base, token_file("broker", "broker-token-1"), timeout).unwrap(),
+        ),
         api: GateApi::new(&base, token_file("api", "api-token-1"), timeout).unwrap(),
         fake,
         fb,
@@ -90,7 +93,7 @@ async fn wait_live_releases_the_wait_with_the_synced_revision_once_argo_reports_
     // Argo has not synced it yet: the wait stays open, and why is its note.
     w.fake
         .put_app("argocd", "payments-api", spec("OutOfSync", "Healthy", None));
-    let report = standby::gates_once(&w.broker, &w.api).await.unwrap();
+    let report = standby::gates_once(&w.connections, &w.api).await.unwrap();
     assert_eq!(report.waiting, std::slice::from_ref(&key), "{report:?}");
     assert!(w.answers().is_empty());
     let notes = w.notes();
@@ -106,7 +109,7 @@ async fn wait_live_releases_the_wait_with_the_synced_revision_once_argo_reports_
     let mut other = spec("Synced", "Healthy", None);
     other.images = vec!["ghcr.io/acme/payments-api:1.4.1".into()];
     w.fake.put_app("argocd", "payments-api", other);
-    let report = standby::gates_once(&w.broker, &w.api).await.unwrap();
+    let report = standby::gates_once(&w.connections, &w.api).await.unwrap();
     assert_eq!(report.waiting, std::slice::from_ref(&key), "{report:?}");
     assert!(w.answers().is_empty());
     let notes = w.notes();
@@ -121,7 +124,7 @@ async fn wait_live_releases_the_wait_with_the_synced_revision_once_argo_reports_
     // Live at the image: released with the synced revision.
     w.fake
         .put_app("argocd", "payments-api", spec("Synced", "Healthy", None));
-    let report = standby::gates_once(&w.broker, &w.api).await.unwrap();
+    let report = standby::gates_once(&w.connections, &w.api).await.unwrap();
     assert_eq!(report.released, [key], "{report:?}");
     assert_eq!(
         w.answers(),
@@ -133,7 +136,7 @@ async fn wait_live_releases_the_wait_with_the_synced_revision_once_argo_reports_
     assert_eq!(w.notes().len(), 2, "no note on a released wait");
 
     // Nothing left to answer.
-    let report = standby::gates_once(&w.broker, &w.api).await.unwrap();
+    let report = standby::gates_once(&w.connections, &w.api).await.unwrap();
     assert_eq!(report, Default::default());
     assert_eq!(w.answers().len(), 1);
 
@@ -169,7 +172,7 @@ async fn wait_live_fails_the_wait_with_argos_reason_when_argo_gives_up() {
             }),
         ),
     );
-    let report = standby::gates_once(&w.broker, &w.api).await.unwrap();
+    let report = standby::gates_once(&w.connections, &w.api).await.unwrap();
     assert_eq!(report.failed, [format!("{RUN}/deploy/live")], "{report:?}");
     let answers = w.answers();
     assert_eq!(answers.len(), 1, "{answers:?}");
@@ -208,7 +211,7 @@ async fn an_earlier_revisions_failed_sync_does_not_fail_a_wait_before_argo_rende
     );
     earlier.images = vec!["ghcr.io/acme/payments-api:1.4.1".into()];
     w.fake.put_app("argocd", "payments-api", earlier);
-    let report = standby::gates_once(&w.broker, &w.api).await.unwrap();
+    let report = standby::gates_once(&w.connections, &w.api).await.unwrap();
     assert_eq!(report.waiting, std::slice::from_ref(&key), "{report:?}");
     assert!(report.failed.is_empty(), "{report:?}");
     assert!(w.answers().is_empty());
@@ -231,7 +234,7 @@ async fn an_earlier_revisions_failed_sync_does_not_fail_a_wait_before_argo_rende
     );
     synced.revision = new_revision.into();
     w.fake.put_app("argocd", "payments-api", synced);
-    let report = standby::gates_once(&w.broker, &w.api).await.unwrap();
+    let report = standby::gates_once(&w.connections, &w.api).await.unwrap();
     assert_eq!(report.released, [key], "{report:?}");
     assert_eq!(
         w.answers(),

@@ -1,8 +1,9 @@
 //! `manifest.json` is what an org admin installs this plugin with: it must
 //! parse as core's `PluginManifest`, pass its checks and be admitted, and
 //! declare the `wait-live` gate with the inputs the plugin reads and the
-//! output it sends, the step panel the plugin serves, and the link slot
-//! the panel's "Open in Argo CD" opens.
+//! output it sends, the step panel the plugin serves, the link slot the
+//! panel's "Open in Argo CD" opens, and an `argocd` slot that holds several
+//! connections.
 
 use scarab_plugin::{admit_for_mmp, PluginManifest, UiExtensionPoint};
 use scarab_plugin_argocd::gates::WAIT_LIVE;
@@ -54,4 +55,18 @@ fn the_manifest_declares_the_dashboard_link_the_panel_opens() {
     let links = manifest["links"].as_object().expect("a links map");
     assert_eq!(links.keys().collect::<Vec<_>>(), ["dashboard"]);
     assert_eq!(links["dashboard"]["prefill_from_connection"], "argocd");
+    // A gate's panel opens the Argo CD of the connection the gate chose.
+    assert_eq!(links["dashboard"]["per_connection_of"], "argocd");
+}
+
+#[test]
+fn the_argocd_slot_holds_several_connections() {
+    let manifest: PluginManifest =
+        serde_json::from_str(include_str!("../manifest.json")).expect("a PluginManifest");
+    let slot = manifest
+        .connections
+        .iter()
+        .find(|c| c.name == "argocd")
+        .expect("the `argocd` slot");
+    assert!(slot.multiple, "one installation reads several Argo CDs");
 }

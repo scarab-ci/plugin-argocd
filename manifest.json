@@ -9,6 +9,7 @@
   "connections": [
     {
       "name": "argocd",
+      "multiple": true,
       "auth_schemes": [
         "bearer"
       ],
@@ -100,7 +101,8 @@
   "links": {
     "dashboard": {
       "description": "The Argo CD web UI, for the step panel's Open in Argo CD link",
-      "prefill_from_connection": "argocd"
+      "prefill_from_connection": "argocd",
+      "per_connection_of": "argocd"
     }
   }
 }

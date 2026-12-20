@@ -3,12 +3,18 @@
 //! core's broker does (`crates/scarab-server/src/broker.rs` and
 //! `plugin_gates.rs` in the core repository):
 //!
-//! - `GET /_scarab/plugin/v1/whoami`: the installation the token maps to;
-//! - the read proxy, `/_scarab/plugin/v1/connections/argocd/…`: checked
-//!   against `manifest.json`'s read rules with core's own matcher
-//!   ([`scarab_plugin::match_read_request`], 403 on a refusal), then
-//!   forwarded to the fake Argo CD with the Argo token, which only the
-//!   broker holds;
+//! - `GET /_scarab/plugin/v1/whoami`: the installation the token maps to,
+//!   and the connections bound in its `argocd` slot, sorted by name, each
+//!   with whether it is suspended;
+//! - the read proxy, `/_scarab/plugin/v1/slots/argocd/connections/<name>/…`:
+//!   404 naming the slot for a name not bound, 403 (`suspended`) for a
+//!   suspended connection; else checked against `manifest.json`'s read
+//!   rules with core's own matcher ([`scarab_plugin::match_read_request`],
+//!   403 on a refusal), then forwarded to that connection's fake Argo CD
+//!   with the Argo token, which only the broker holds. Every forwarded
+//!   response carries `x-scarab-connection: <name>`. The short route
+//!   `/_scarab/plugin/v1/connections/argocd/…` is not served: the plugin
+//!   calls the named route for `default` too;
 //! - the gate API: `GET /v1/orgs/{org}/gates` lists the open waits (404 for
 //!   an org not the installation's), `POST …/release` records the answer
 //!   (202), `POST …/note` records the note (204).
@@ -22,7 +28,7 @@
 //! A test can make one Argo path hang, answer late, or answer with an error
 //! status, and make the gate API refuse one answer.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -45,7 +51,10 @@ pub const INSTALLATION: &str = "argocd-prod";
 pub const INSTALLATION_ID: &str = "inst-0001";
 /// The Argo token the admin bound: only the broker holds it.
 pub const ARGO_TOKEN: &str = "argo-api-token-s3cr3t";
-pub const PROXY_PREFIX: &str = "/_scarab/plugin/v1/connections/argocd";
+/// The read proxy of connection `name` of the `argocd` slot.
+pub fn proxy_prefix(name: &str) -> String {
+    format!("/_scarab/plugin/v1/slots/argocd/connections/{name}")
+}
 /// A token the broker routes accept starts with this.
 pub const BROKER_TOKEN_PREFIX: &str = "broker-token-";
 /// A token the gate API accepts starts with this.
@@ -70,6 +79,8 @@ pub struct Seen {
     pub path: String,
     pub query: Option<String>,
     pub authorization: Option<String>,
+    /// For a proxied request, the connection its path names.
+    pub connection: Option<String>,
 }
 
 impl Seen {
@@ -90,9 +101,13 @@ pub struct Inner {
     /// A status the gate API answers a release of this step key with.
     pub release_status: HashMap<String, u16>,
     pub killed: bool,
+    /// The connections bound in the `argocd` slot: each one's fake Argo CD
+    /// and whether it is suspended.
+    pub connections: BTreeMap<String, Bound>,
     /// Every request, on any route or none.
     pub requests: Vec<Seen>,
-    /// Requests to the read proxy, by Argo path.
+    /// Requests to the read proxy that reached a connection's Argo CD
+    /// (or its [`Upstream`] stand-in), by Argo path.
     pub proxied: Vec<Seen>,
     /// Requests to the gate API.
     pub api: Vec<Seen>,
@@ -102,26 +117,44 @@ pub struct Inner {
     pub notes: Vec<(String, Value)>,
 }
 
+/// One connection the fake broker holds.
+#[derive(Clone)]
+pub struct Bound {
+    argo: Router,
+    pub suspended: bool,
+}
+
 #[derive(Clone)]
 pub struct FakeBroker {
     pub inner: Arc<Mutex<Inner>>,
-    argo: Router,
     pub in_flight: Arc<AtomicUsize>,
     pub most_in_flight: Arc<AtomicUsize>,
 }
 
 impl FakeBroker {
-    /// The fake in front of `argo`, listening: its base URL and itself.
+    /// The fake with `argo` bound as the connection `default`, listening:
+    /// its base URL and itself.
     pub async fn start(argo: &FakeArgo) -> (String, FakeBroker) {
+        Self::start_with(&[("default", argo)]).await
+    }
+
+    /// The fake with each `(name, argo)` bound as a connection of the
+    /// `argocd` slot, listening.
+    pub async fn start_with(connections: &[(&str, &FakeArgo)]) -> (String, FakeBroker) {
         let fb = FakeBroker {
             inner: Arc::default(),
-            argo: fake_argocd::router(argo.clone()),
             in_flight: Arc::default(),
             most_in_flight: Arc::default(),
         };
+        for (name, argo) in connections {
+            fb.bind(name, argo);
+        }
         let app = Router::new()
             .route("/_scarab/plugin/v1/whoami", get(whoami))
-            .route(&format!("{PROXY_PREFIX}/{{*rest}}"), get(proxy))
+            .route(
+                "/_scarab/plugin/v1/slots/{slot}/connections/{name}/{*rest}",
+                get(proxy),
+            )
             .route("/v1/orgs/{org}/gates", get(list_gates))
             .route("/v1/runs/{id}/gates/{step}/release", post(release))
             .route("/v1/runs/{id}/gates/{step}/note", post(note))
@@ -143,6 +176,35 @@ impl FakeBroker {
     /// The kill switch: every request from now on is 403.
     pub fn kill(&self) {
         self.lock().killed = true;
+    }
+
+    /// Bind connection `name` of the `argocd` slot to `argo`.
+    pub fn bind(&self, name: &str, argo: &FakeArgo) {
+        self.lock().connections.insert(
+            name.to_string(),
+            Bound {
+                argo: fake_argocd::router(argo.clone()),
+                suspended: false,
+            },
+        );
+    }
+
+    /// Suspend (`true`) or resume (`false`) connection `name`.
+    pub fn suspend(&self, name: &str, suspended: bool) {
+        self.lock()
+            .connections
+            .get_mut(name)
+            .expect("a bound connection")
+            .suspended = suspended;
+    }
+
+    /// The connection of every proxied request, in order.
+    pub fn proxied_connections(&self) -> Vec<String> {
+        self.lock()
+            .proxied
+            .iter()
+            .map(|s| s.connection.clone().unwrap_or_default())
+            .collect()
     }
 
     /// The step keys answered, in order.
@@ -169,8 +231,24 @@ impl FakeBroker {
     }
 }
 
+/// One open wait that chose connection `connection` of the `argocd` slot, as
+/// core lists it.
+pub fn pending_gate_on(
+    run: &str,
+    step: &str,
+    key: &str,
+    attempt: &str,
+    inputs: Value,
+    connection: &str,
+) -> Value {
+    let mut gate = pending_gate(run, step, key, attempt, inputs);
+    gate["connections"] = json!({ "argocd": connection });
+    gate
+}
+
 /// One open wait, in the shape core's pending-gates query lists it
-/// (`PendingGateDto`).
+/// (`PendingGateDto`), as a server before named connections lists it: with
+/// no `connections`.
 pub fn pending_gate(run: &str, step: &str, key: &str, attempt: &str, inputs: Value) -> Value {
     json!({
         "run": run,
@@ -211,6 +289,7 @@ fn seen(method: &str, uri: &Uri, headers: &HeaderMap) -> Seen {
         path: uri.path().to_string(),
         query: uri.query().map(str::to_string),
         authorization: authorization(headers),
+        connection: None,
     }
 }
 
@@ -246,7 +325,13 @@ async fn admit(State(b): State<FakeBroker>, req: Request, next: Next) -> Respons
     next.run(req).await
 }
 
-async fn whoami() -> Json<Value> {
+async fn whoami(State(b): State<FakeBroker>) -> Json<Value> {
+    let connections: Vec<Value> = b
+        .lock()
+        .connections
+        .iter()
+        .map(|(name, c)| json!({ "name": name, "suspended": c.suspended }))
+        .collect();
     Json(json!({
         "installation_id": INSTALLATION_ID,
         "org": ORG,
@@ -254,6 +339,7 @@ async fn whoami() -> Json<Value> {
         "plugin": "argocd",
         "principal": format!("plugin:{INSTALLATION}"),
         "capabilities": ["use_connection", "resolve_gates"],
+        "connections": { "argocd": connections },
     }))
 }
 
@@ -278,28 +364,64 @@ impl Drop for InFlight {
     }
 }
 
-async fn proxy(State(b): State<FakeBroker>, uri: Uri, headers: HeaderMap) -> Response {
+async fn proxy(
+    State(b): State<FakeBroker>,
+    Path((slot, name, _rest)): Path<(String, String, String)>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
     let now = b.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
     b.most_in_flight.fetch_max(now, Ordering::SeqCst);
     let _guard = InFlight(b.in_flight.clone());
     let argo_path = uri
         .path()
-        .strip_prefix(PROXY_PREFIX)
+        .strip_prefix(&proxy_prefix(&name))
         .unwrap_or(uri.path())
         .to_string();
-    let upstream = {
+    let (upstream, argo) = {
         let mut inner = b.lock();
+        let bound = match inner.connections.get(&name) {
+            Some(c) if slot == "argocd" => c.clone(),
+            _ => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    format!("slot `{slot}` has no connection `{name}`"),
+                )
+                    .into_response()
+            }
+        };
+        if bound.suspended {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "suspended", "connection": name })),
+            )
+                .into_response();
+        }
         inner.proxied.push(Seen {
             method: "GET".into(),
             path: argo_path.clone(),
             query: uri.query().map(str::to_string),
             authorization: authorization(&headers),
+            connection: Some(name.clone()),
         });
-        inner.upstream.get(&argo_path).cloned()
+        (inner.upstream.get(&argo_path).cloned(), bound.argo)
     };
+    let mut resp = forward(upstream, argo, &argo_path, uri.query()).await;
+    resp.headers_mut()
+        .insert("x-scarab-connection", name.parse().unwrap());
+    resp
+}
+
+/// The read rules, then the connection's Argo CD or the test's stand-in.
+async fn forward(
+    upstream: Option<Upstream>,
+    argo: Router,
+    argo_path: &str,
+    query: Option<&str>,
+) -> Response {
     // The manifest's read rules, as core's broker applies them.
     let slot = argocd_slot();
-    let matched = match scarab_plugin::match_read_request(&slot, "GET", &argo_path, uri.query()) {
+    let matched = match scarab_plugin::match_read_request(&slot, "GET", argo_path, query) {
         Ok(m) => m,
         Err(refusal) => return (StatusCode::FORBIDDEN, refusal.to_string()).into_response(),
     };
@@ -329,7 +451,7 @@ async fn proxy(State(b): State<FakeBroker>, uri: Uri, headers: HeaderMap) -> Res
         .header("authorization", format!("Bearer {ARGO_TOKEN}"))
         .body(Body::empty())
         .unwrap();
-    b.argo.clone().oneshot(req).await.unwrap().into_response()
+    argo.oneshot(req).await.unwrap().into_response()
 }
 
 async fn list_gates(

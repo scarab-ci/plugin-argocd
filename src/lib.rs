@@ -9,7 +9,8 @@
 //! What stays is library code a plugin will need to answer whether an
 //! Application is live: the Argo CD API types ([`argo`]), the status rules
 //! ([`assess`]), the rendered image set ([`version`]) and the broker client
-//! ([`broker`]). The process checks it can reach both ([`standby`]) and,
+//! ([`broker`]), one client per Argo CD the installation's `argocd` slot
+//! holds ([`connections`]). The process checks it can reach both ([`standby`]) and,
 //! when its installation resolves gates, answers its `wait-live` gates
 //! ([`gates`], ADR-0076 §7). An installation that declares UI pages serves
 //! the step panel below each `wait-live` step ([`ui`]): where the image is
@@ -23,6 +24,7 @@ pub mod argo;
 pub mod assess;
 pub mod broker;
 pub mod config;
+pub mod connections;
 pub mod gates;
 pub mod snapshot;
 pub mod standby;

@@ -18,6 +18,14 @@
 //!   on, and its note names what Argo CD reports;
 //! - nothing otherwise: the wait stays open, and its expiry ends it.
 //!
+//! Each wait reads the Argo CD of the connection its Run chose
+//! (`connections.argocd`, `default` when the step named none) and no other
+//! ([`crate::connections`]). A wait whose connection is suspended is not
+//! read and stays open until an org admin resumes it; its note says so,
+//! once. A wait that names a connection the last `whoami` does not list is
+//! not read either, and a warning is logged: it is never read through
+//! another connection.
+//!
 //! A pass reads each wait's Application, and its managed resources only
 //! when the Application changed since the pass that last read them for that
 //! wait, or that read is [`PASSES_PER_MANAGED_READ`] passes old. A pass
@@ -47,7 +55,8 @@ use serde_json::{json, Value};
 
 use crate::argo::{application_ref, Application, ApplicationTree, ManagedResources};
 use crate::assess::{assess, clip, Status};
-use crate::broker::{encode_component, Broker, BrokerError};
+use crate::broker::{encode_component, BrokerError};
+use crate::connections::{chosen, Connections, Lookup};
 use crate::snapshot::{now_ms, Snapshot, Snapshots, WaitId};
 use crate::version::{normalize_image, target_images};
 use crate::view::build_view;
@@ -61,10 +70,10 @@ const PAGE_LIMIT: u32 = 100;
 /// its whole request timeout. Each read is two proxied requests in turn
 /// (the Application, then its managed resources; a third, the resource
 /// tree, once, when the wait is answered), so a pass holds at most
-/// this many of the broker's 16 in-flight permits per installation
-/// (`PROXY_CONCURRENCY_PER_INSTALLATION`), leaving the rest for the
-/// reachability check. A pass makes at most two requests per wait, so the
-/// broker's 600-per-minute budget per installation still caps it.
+/// this many of the broker's 16 in-flight permits of any one connection,
+/// leaving the rest for the reachability check and the step panel. A pass
+/// makes at most two requests per wait, so the broker's 600-per-minute
+/// budget per connection still caps it.
 pub const GATE_READS_AT_ONCE: usize = 4;
 /// The most passes one read of a wait's managed resources answers while the
 /// wait's Application stays unchanged: the pass that read them and the
@@ -96,6 +105,18 @@ pub struct PendingGate {
     pub attempt: String,
     #[serde(default)]
     pub inputs: Value,
+    /// The connection the Run chose in each connection slot. Absent from a
+    /// server before named connections, and a slot absent from it, mean
+    /// `default`.
+    #[serde(default)]
+    pub connections: Option<std::collections::BTreeMap<String, String>>,
+}
+
+impl PendingGate {
+    /// The `argocd` connection this wait reads.
+    pub fn connection(&self) -> &str {
+        chosen(self.connections.as_ref())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -201,6 +222,8 @@ pub struct GateApi {
 /// that left it waiting.
 #[derive(Debug, Clone)]
 struct LastRead {
+    /// The connection it was read through.
+    connection: String,
     /// The Application's `metadata.resourceVersion` at that read.
     resource_version: String,
     /// Why it waited.
@@ -320,7 +343,10 @@ impl GateApi {
         }
         let mut last_read = self.last_read.lock().unwrap_or_else(|p| p.into_inner());
         let last = last_read.get_mut(&Self::wait_key(gate))?;
-        if last.resource_version != *version || last.reused + 1 >= PASSES_PER_MANAGED_READ {
+        if last.connection != gate.connection()
+            || last.resource_version != *version
+            || last.reused + 1 >= PASSES_PER_MANAGED_READ
+        {
             return None;
         }
         last.reused += 1;
@@ -345,6 +371,7 @@ impl GateApi {
             .insert(
                 Self::wait_key(gate),
                 LastRead {
+                    connection: gate.connection().to_string(),
                     resource_version: application.metadata.resource_version.clone(),
                     why: why.to_string(),
                     reused: 0,
@@ -503,6 +530,11 @@ pub struct PassReport {
     /// Waits not answered this pass: an input missing, Argo unreadable, or
     /// the answer refused. Logged and tried again next pass.
     pub errors: Vec<String>,
+    /// Waits not read this pass because their connection is suspended or
+    /// not bound, by the same key as `waiting_why`, with why. Logged when
+    /// the reason changes; read again once the connection is listed and not
+    /// suspended.
+    pub held: std::collections::BTreeMap<String, String>,
 }
 
 /// The `app` and `image` inputs of a `wait-live` wait.
@@ -520,6 +552,8 @@ enum Outcome {
     Released,
     Failed,
     Waiting(String),
+    /// Not read: its connection is suspended or not bound.
+    Held(String),
     Error(String),
 }
 
@@ -529,8 +563,12 @@ enum Outcome {
 /// Up to [`GATE_READS_AT_ONCE`] waits are read and answered at once; the
 /// report lists them in the order the gate API listed them, whatever order
 /// their reads finished in.
+///
+/// Waits are read through `connections` as the last
+/// [`Connections::refresh`] left them; [`crate::standby::gates_once`]
+/// refreshes them first.
 pub async fn resolve_pass(
-    broker: &Broker,
+    connections: &Connections,
     api: &GateApi,
     org: &str,
 ) -> Result<PassReport, BrokerError> {
@@ -540,7 +578,7 @@ pub async fn resolve_pass(
     let mut outcomes: Vec<(usize, Outcome)> = stream::iter(0..gates.len())
         .map(|i| {
             let gate = &gates[i];
-            async move { (i, resolve_one(broker, api, gate).await) }
+            async move { (i, resolve_one(connections, api, gate).await) }
         })
         .buffer_unordered(GATE_READS_AT_ONCE)
         .collect()
@@ -559,18 +597,42 @@ pub async fn resolve_pass(
                 report.waiting_why.insert(key.clone(), why);
                 report.waiting.push(key);
             }
+            Outcome::Held(why) => {
+                report.held.insert(key, why);
+            }
             Outcome::Error(e) => report.errors.push(format!("{key}: {e}")),
         }
     }
     Ok(report)
 }
 
-/// Read one wait's Application, and its managed resources unless the last
-/// read of them still answers ([`GateApi::reuse_wait`]), and answer it.
-async fn resolve_one(broker: &Broker, api: &GateApi, gate: &PendingGate) -> Outcome {
+/// Read one wait's Application through its connection, and its managed
+/// resources unless the last read of them still answers
+/// ([`GateApi::reuse_wait`]), and answer it.
+async fn resolve_one(connections: &Connections, api: &GateApi, gate: &PendingGate) -> Outcome {
     if gate.gate != WAIT_LIVE {
         return Outcome::Skipped;
     }
+    let connection = gate.connection();
+    let argo = match connections.get(connection) {
+        Lookup::Ready(argo) => argo,
+        Lookup::Suspended => {
+            let why = format!(
+                "the Argo CD connection `{connection}` is suspended; the wait is read again once an org admin resumes it"
+            );
+            // Once per reason, as every note: the Run page says why the
+            // wait does not move.
+            if let Err(e) = api.note_if_changed(gate, &why).await {
+                tracing::debug!(error = %e, status = ?e.status(), "argocd: gate note not posted");
+            }
+            return Outcome::Held(why);
+        }
+        Lookup::Unknown => {
+            return Outcome::Held(format!(
+                "the installation has no Argo CD connection `{connection}`"
+            ))
+        }
+    };
     let Some((app, image)) = inputs(gate) else {
         return Outcome::Error("no `app` or `image` input".into());
     };
@@ -591,20 +653,18 @@ async fn resolve_one(broker: &Broker, api: &GateApi, gate: &PendingGate) -> Outc
         .into_iter()
         .collect();
     let path = format!("/api/v1/applications/{}", encode_component(name));
-    let application: Application = match broker.argocd_get(&path, &query).await {
+    let application: Application = match argo.get(&path, &query).await {
         Ok(a) => a,
         Err(e) => return Outcome::Error(format!("reading `{app}`: {e}")),
     };
     let (verdict, managed) = match api.reuse_wait(gate, &application) {
         Some(why) => (Judgement::Wait { why }, None),
         None => {
-            let managed: ManagedResources = match broker
-                .argocd_get(&format!("{path}/managed-resources"), &query)
-                .await
-            {
-                Ok(m) => m,
-                Err(e) => return Outcome::Error(format!("reading `{app}`: {e}")),
-            };
+            let managed: ManagedResources =
+                match argo.get(&format!("{path}/managed-resources"), &query).await {
+                    Ok(m) => m,
+                    Err(e) => return Outcome::Error(format!("reading `{app}`: {e}")),
+                };
             let verdict = judge(&application, &managed, image);
             if let Judgement::Wait { why } = &verdict {
                 let view =
@@ -629,8 +689,8 @@ async fn resolve_one(broker: &Broker, api: &GateApi, gate: &PendingGate) -> Outc
         if let Ok(view) = serde_json::to_value(build_view(&application, managed, None, image)) {
             api.snapshots.put_resolved(&id, view).await;
         }
-        let tree: Option<ApplicationTree> = broker
-            .argocd_get(&format!("{path}/resource-tree"), &query)
+        let tree: Option<ApplicationTree> = argo
+            .get(&format!("{path}/resource-tree"), &query)
             .await
             .inspect_err(|e| tracing::debug!(error = %e, "argocd: resource tree not read"))
             .ok();

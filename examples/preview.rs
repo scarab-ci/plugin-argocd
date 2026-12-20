@@ -126,6 +126,7 @@ async fn status(headers: HeaderMap) -> Response {
         resolved_at: resolved.then_some(now - 2_000),
         app: "payments-api".into(),
         image: NEW.into(),
+        connection: "default".into(),
     };
     let body = StatusBody {
         wait: &wait,

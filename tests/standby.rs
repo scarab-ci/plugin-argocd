@@ -11,7 +11,8 @@ use std::time::Duration;
 use serde_json::json;
 use tokio::sync::watch;
 
-use scarab_plugin_argocd::broker::Broker;
+use scarab_plugin_argocd::broker::{Broker, ConnectionName};
+use scarab_plugin_argocd::connections::Connections;
 use scarab_plugin_argocd::{standby, Config};
 use support::fake_argocd::FakeArgo;
 use support::fake_broker::{token_file, FakeBroker, ARGO_TOKEN, INSTALLATION};
@@ -37,8 +38,10 @@ async fn world() -> World {
 }
 
 impl World {
-    fn broker(&self) -> Broker {
-        Broker::new(&self.base, self.token_file.clone(), Duration::from_secs(5)).unwrap()
+    fn connections(&self) -> Connections {
+        Connections::new(
+            Broker::new(&self.base, self.token_file.clone(), Duration::from_secs(5)).unwrap(),
+        )
     }
 
     fn whoami_calls(&self) -> usize {
@@ -72,9 +75,15 @@ impl World {
 #[tokio::test]
 async fn the_plugin_reaches_the_broker_as_itself_and_argo_through_the_proxy() {
     let w = world().await;
-    let check = standby::check(&w.broker()).await.expect("a passing check");
+    let check = standby::check(&w.connections())
+        .await
+        .expect("a passing check");
     assert_eq!(check.installation, INSTALLATION);
-    assert_eq!(check.argocd_version["Version"], json!("v2.13.0+fake"));
+    let default = ConnectionName::parse("default").unwrap();
+    assert_eq!(
+        check.argocd_versions[&default].as_ref().unwrap()["Version"],
+        json!("v2.13.0+fake")
+    );
     let argo = w.fake.requests();
     assert_eq!(argo.len(), 1, "{argo:?}");
     assert!(
@@ -92,7 +101,7 @@ async fn the_plugin_reaches_the_broker_as_itself_and_argo_through_the_proxy() {
 async fn a_killed_installation_is_refused_and_the_loop_survives_it() {
     let w = world().await;
     w.fb.kill();
-    let err = standby::check(&w.broker())
+    let err = standby::check(&w.connections())
         .await
         .expect_err("a killed installation is refused");
     assert_eq!(err.status(), Some(403), "{err}");

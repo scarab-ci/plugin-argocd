@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use scarab_plugin_argocd::broker::Broker;
+use scarab_plugin_argocd::connections::Connections;
 use scarab_plugin_argocd::gates::{
     resolve_pass, GateApi, PassReport, GATE_READS_AT_ONCE, PASSES_PER_MANAGED_READ,
 };
@@ -30,7 +31,7 @@ const REVISION: &str = "9f1c2e7b9f1c2e7b9f1c2e7b9f1c2e7b9f1c2e7b";
 struct World {
     fake: FakeArgo,
     fb: FakeBroker,
-    broker: Broker,
+    connections: Connections,
     api: GateApi,
     broker_token: PathBuf,
 }
@@ -41,8 +42,11 @@ impl World {
         let (base, fb) = FakeBroker::start(&fake).await;
         let broker_token = token_file("broker", "broker-token-1");
         let api_token = token_file("api", "api-token-1");
+        let broker = Broker::new(&base, broker_token.clone(), request_timeout).unwrap();
+        let connections = Connections::new(broker);
+        connections.refresh().await.unwrap();
         Self {
-            broker: Broker::new(&base, broker_token.clone(), request_timeout).unwrap(),
+            connections,
             api: GateApi::new(&base, api_token, request_timeout).unwrap(),
             fake,
             fb,
@@ -80,7 +84,9 @@ impl World {
     }
 
     async fn pass(&self) -> PassReport {
-        resolve_pass(&self.broker, &self.api, ORG).await.unwrap()
+        resolve_pass(&self.connections, &self.api, ORG)
+            .await
+            .unwrap()
     }
 }
 

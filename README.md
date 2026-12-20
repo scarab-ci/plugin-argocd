@@ -6,7 +6,12 @@ provides one gate, `wait-live`: a Step that invokes
 synced, healthy and running the given image, and then passes the synced
 revision to the Steps after it. It reads Argo CD only through Scarab's broker,
 which holds the Argo CD token and allows the `GET` requests `manifest.json`
-lists.
+lists. One installation can read several Argo CDs, one connection each
+([Several Argo CDs in one installation](#several-argo-cds-in-one-installation)).
+
+It needs Scarab 0.24.0 or later: its manifest declares `multiple` on the
+`argocd` connection slot and `per_connection_of` on the `dashboard` link,
+which earlier servers refuse.
 
 Usage: [Deploying with Argo CD](https://thulasi-ram.github.io/scarab-ci/usage/deploying-with-argo-cd/).
 
@@ -25,16 +30,80 @@ An org admin installs it like any other plugin:
    ```
 
 3. Bind the `argocd` connection slot to your Argo CD URL with a bearer token,
-   and add the installation to a plugin list. See [What a pipeline author can
-   read](#what-a-pipeline-author-can-read) before you pick the token.
+   and add the installation to a plugin list. The installation's page binds
+   the connection named `default`; bind more with the API
+   ([Several Argo CDs in one installation](#several-argo-cds-in-one-installation)).
+   See [What a pipeline author can read](#what-a-pipeline-author-can-read)
+   before you pick the token.
 4. Optional: on the plugin's page in Scarab, set the URL of the `dashboard`
    link to the address people open Argo CD at. The step panel then shows
    "Open in Argo CD". The form starts with the `argocd` connection's URL,
    which works only if people open Argo CD at that address; if the
    connection points at an in-cluster Service, replace it. Without the link
-   the panel shows no "Open in Argo CD".
+   the panel shows no "Open in Argo CD". The link is set once per
+   connection: a gate's panel opens the address set for the connection the
+   gate chose.
 5. Optional: give the installation storage. The step panel then keeps the
    view of each gate that has ended across restarts of the plugin.
+
+### Upgrading an installation of an earlier release
+
+It keeps working after the upgrade: its
+`argocd` binding becomes the connection named `default`, and its `dashboard`
+link becomes the link of `default`. The new manifest asks for more than the
+old one (`multiple` on the `argocd` slot, `per_connection_of` on the
+`dashboard` link), so Scarab asks for your passkey to approve the upgrade.
+
+## Several Argo CDs in one installation
+
+The `argocd` slot holds up to 32 connections, one per Argo CD, each with its
+own URL and token. A step picks one by name, and a step that names none uses
+`default`:
+
+```yaml
+- id: live-qa
+  needs: [bump]
+  invoke:
+    plugin: argocd-nonprod/wait-live
+    connections: { argocd: qa }
+  with:
+    app: payments-api
+    image: ${{ outputs.bump.image }}
+  gate: { expires_after: 1800 }
+```
+
+Bind a named connection with the API, which asks for your passkey:
+
+```sh
+curl -X PUT "$SCARAB/v1/orgs/acme/plugins/argocd-nonprod/slots/argocd/connections/qa" \
+  -d '{"base_url": "https://argocd-qa.example.com", "credential": "…"}'
+```
+
+The plugin's Pod can read every Argo CD bound in its installation, for any
+Run. Keep Argo CDs that must stay apart in separate installations, such as
+`argocd-prod` with `prod-us` and `prod-eu`, and `argocd-nonprod` with
+`staging`, `qa` and `dev`, and list each installation only in the plugin
+lists of the Environments that may use it. Scarab's
+[Several connections in one slot](https://thulasi-ram.github.io/scarab-ci/get-started/deploy-helm/#several-connections-in-one-slot)
+has the details.
+
+What the plugin does with each connection:
+
+- It reads the list of connections from Scarab when it starts, on each check
+  (every minute) and on each gate pass (every 15 s).
+- Each wait reads only the Argo CD of the connection its Run chose. The
+  step panel does the same, and its short-lived read cache is kept per
+  connection, so a `qa` gate is never shown a `staging` read of the same
+  Application and image.
+- While an org admin has a connection suspended, the plugin does not read
+  it. Its waits stay open, and the Run page's note on each says the
+  connection is suspended. Once it is resumed, the next gate pass reads
+  them.
+- Scarab refuses a Run that names a connection the installation does not
+  have. If a wait names one the plugin's list does not hold (bound since
+  the last read of the list, say), the wait stays open, the plugin logs a
+  warning, and it reads the wait once the list has it. It never reads
+  another connection in its place.
 
 ## What a pipeline author can read
 
@@ -112,8 +181,9 @@ The plugin serves it on the port Scarab names (`SCARAB_ENDPOINT_PORT`):
   path, so the plugin serves the Inter and JetBrains Mono files the Scarab
   web UI uses.
 - `/ui/api/status`: the view of one wait. Scarab calls it with the
-  `x-scarab-frame-context` header, which names the Run, the gate step and,
-  once the wait is reached, the gate's `app` and `image`. The plugin never
+  `x-scarab-frame-context` header, which names the Run, the gate step, the
+  gate's chosen connection and, once the wait is reached, the gate's `app`
+  and `image`. The plugin reads the Argo CD of that connection. It never
   sees the viewer's credential. 400 without a valid context, 404 when the
   context has no gate inputs.
 
@@ -160,9 +230,8 @@ process: no database and no network calls. `src/ui/assets/links.js` holds
 the panel's "Open in Argo CD" rule (whether the link shows, and its path);
 `node --test` runs its tests, with no browser. The `scarab-plugin`
 dev-dependency (the manifest types and the read-rule matcher Scarab's broker
-uses) is pinned to a Scarab release tag. While the manifest's `ui` field is
-new, it points at Scarab's `feat/framed-plugin-ui` branch (Cargo.lock pins
-the commit), until a release tag has `ui`.
+uses) is pinned to the Scarab tag `v0.24.0`, the first release with `multiple` and
+`per_connection_of`.
 
 `tests/fixtures/broker_routes.json` lists the broker routes this plugin calls,
 and `tests/broker_routes.rs` checks it calls no others. Scarab keeps a copy at
