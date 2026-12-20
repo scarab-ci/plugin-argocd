@@ -1400,8 +1400,8 @@ dependencies = [
 
 [[package]]
 name = "scarab-engine"
-version = "0.23.3"
-source = "git+https://github.com/thulasi-ram/scarab-ci?rev=9285dcda5ff5784a738c680572ceeff631908ee1#9285dcda5ff5784a738c680572ceeff631908ee1"
+version = "0.24.0"
+source = "git+https://github.com/thulasi-ram/scarab-ci?tag=v0.24.0#60f96b9e898862e490660a5e7abe84749133b279"
 dependencies = [
  "async-trait",
  "base64",
@@ -1415,8 +1415,8 @@ dependencies = [
 
 [[package]]
 name = "scarab-forge"
-version = "0.23.3"
-source = "git+https://github.com/thulasi-ram/scarab-ci?rev=9285dcda5ff5784a738c680572ceeff631908ee1#9285dcda5ff5784a738c680572ceeff631908ee1"
+version = "0.24.0"
+source = "git+https://github.com/thulasi-ram/scarab-ci?tag=v0.24.0#60f96b9e898862e490660a5e7abe84749133b279"
 dependencies = [
  "async-trait",
  "serde",
@@ -1426,8 +1426,8 @@ dependencies = [
 
 [[package]]
 name = "scarab-identity"
-version = "0.23.3"
-source = "git+https://github.com/thulasi-ram/scarab-ci?rev=9285dcda5ff5784a738c680572ceeff631908ee1#9285dcda5ff5784a738c680572ceeff631908ee1"
+version = "0.24.0"
+source = "git+https://github.com/thulasi-ram/scarab-ci?tag=v0.24.0#60f96b9e898862e490660a5e7abe84749133b279"
 dependencies = [
  "async-trait",
  "serde",
@@ -1438,8 +1438,8 @@ dependencies = [
 
 [[package]]
 name = "scarab-pipeline"
-version = "0.23.3"
-source = "git+https://github.com/thulasi-ram/scarab-ci?rev=9285dcda5ff5784a738c680572ceeff631908ee1#9285dcda5ff5784a738c680572ceeff631908ee1"
+version = "0.24.0"
+source = "git+https://github.com/thulasi-ram/scarab-ci?tag=v0.24.0#60f96b9e898862e490660a5e7abe84749133b279"
 dependencies = [
  "cel",
  "chrono",
@@ -1453,8 +1453,8 @@ dependencies = [
 
 [[package]]
 name = "scarab-plugin"
-version = "0.23.3"
-source = "git+https://github.com/thulasi-ram/scarab-ci?rev=9285dcda5ff5784a738c680572ceeff631908ee1#9285dcda5ff5784a738c680572ceeff631908ee1"
+version = "0.24.0"
+source = "git+https://github.com/thulasi-ram/scarab-ci?tag=v0.24.0#60f96b9e898862e490660a5e7abe84749133b279"
 dependencies = [
  "async-trait",
  "regex",
@@ -1467,7 +1467,7 @@ dependencies = [
 
 [[package]]
 name = "scarab-plugin-argocd"
-version = "0.9.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "base64",
@@ -1485,8 +1485,8 @@ dependencies = [
 
 [[package]]
 name = "scarab-project"
-version = "0.23.3"
-source = "git+https://github.com/thulasi-ram/scarab-ci?rev=9285dcda5ff5784a738c680572ceeff631908ee1#9285dcda5ff5784a738c680572ceeff631908ee1"
+version = "0.24.0"
+source = "git+https://github.com/thulasi-ram/scarab-ci?tag=v0.24.0#60f96b9e898862e490660a5e7abe84749133b279"
 dependencies = [
  "async-trait",
  "scarab-engine",
