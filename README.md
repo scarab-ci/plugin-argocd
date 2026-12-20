@@ -230,9 +230,8 @@ process: no database and no network calls. `src/ui/assets/links.js` holds
 the panel's "Open in Argo CD" rule (whether the link shows, and its path);
 `node --test` runs its tests, with no browser. The `scarab-plugin`
 dev-dependency (the manifest types and the read-rule matcher Scarab's broker
-uses) is pinned to a Scarab commit: the head of the Scarab pull request that
-adds named plugin connections, until a release tag has `multiple` and
-`per_connection_of`. Pin it to that tag before a release.
+uses) is pinned to the Scarab tag `v0.24.0`, the first release with `multiple` and
+`per_connection_of`.
 
 `tests/fixtures/broker_routes.json` lists the broker routes this plugin calls,
 and `tests/broker_routes.rs` checks it calls no others. Scarab keeps a copy at
