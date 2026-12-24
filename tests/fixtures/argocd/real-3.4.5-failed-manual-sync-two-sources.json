@@ -1,0 +1,219 @@
+{
+  "metadata": {
+    "name": "head-two-sources",
+    "namespace": "argocd",
+    "resourceVersion": "28615",
+    "generation": 6,
+    "creationTimestamp": "2026-12-24T13:06:37Z"
+  },
+  "spec": {
+    "destination": {
+      "server": "https://kubernetes.default.svc",
+      "namespace": "not-there"
+    },
+    "project": "default",
+    "sources": [
+      {
+        "repoURL": "https://github.com/argoproj/argocd-example-apps.git",
+        "path": "guestbook",
+        "targetRevision": "HEAD"
+      },
+      {
+        "repoURL": "https://github.com/argoproj/argocd-example-apps.git",
+        "path": "kustomize-guestbook",
+        "targetRevision": "HEAD"
+      }
+    ]
+  },
+  "status": {
+    "resources": [
+      {
+        "version": "v1",
+        "kind": "Service",
+        "namespace": "not-there",
+        "name": "guestbook-ui",
+        "status": "OutOfSync",
+        "health": {
+          "status": "Missing"
+        }
+      },
+      {
+        "version": "v1",
+        "kind": "Service",
+        "namespace": "not-there",
+        "name": "kustomize-guestbook-ui",
+        "status": "OutOfSync",
+        "health": {
+          "status": "Missing"
+        }
+      },
+      {
+        "group": "apps",
+        "version": "v1",
+        "kind": "Deployment",
+        "namespace": "not-there",
+        "name": "guestbook-ui",
+        "status": "OutOfSync",
+        "health": {
+          "status": "Missing"
+        }
+      },
+      {
+        "group": "apps",
+        "version": "v1",
+        "kind": "Deployment",
+        "namespace": "not-there",
+        "name": "kustomize-guestbook-ui",
+        "status": "OutOfSync",
+        "health": {
+          "status": "Missing"
+        }
+      }
+    ],
+    "sync": {
+      "status": "OutOfSync",
+      "comparedTo": {
+        "source": {
+          "repoURL": ""
+        },
+        "destination": {
+          "server": "https://kubernetes.default.svc",
+          "namespace": "not-there"
+        },
+        "sources": [
+          {
+            "repoURL": "https://github.com/argoproj/argocd-example-apps.git",
+            "path": "guestbook",
+            "targetRevision": "HEAD"
+          },
+          {
+            "repoURL": "https://github.com/argoproj/argocd-example-apps.git",
+            "path": "kustomize-guestbook",
+            "targetRevision": "HEAD"
+          }
+        ]
+      },
+      "revisions": [
+        "8088f4c0d970abb09e250248cc97e35623447cb5",
+        "8088f4c0d970abb09e250248cc97e35623447cb5"
+      ]
+    },
+    "health": {
+      "status": "Missing",
+      "lastTransitionTime": "2026-12-24T13:08:01Z"
+    },
+    "reconciledAt": "2026-12-24T13:08:14Z",
+    "operationState": {
+      "operation": {
+        "sync": {
+          "sources": [
+            {
+              "repoURL": "https://github.com/argoproj/argocd-example-apps.git",
+              "path": "guestbook",
+              "targetRevision": "HEAD"
+            },
+            {
+              "repoURL": "https://github.com/argoproj/argocd-example-apps.git",
+              "path": "kustomize-guestbook",
+              "targetRevision": "HEAD"
+            }
+          ],
+          "revisions": [
+            "8088f4c0d970abb09e250248cc97e35623447cb5",
+            "8088f4c0d970abb09e250248cc97e35623447cb5"
+          ]
+        },
+        "initiatedBy": {
+          "username": "admin"
+        },
+        "retry": {}
+      },
+      "phase": "Failed",
+      "message": "one or more objects failed to apply, reason: namespaces \"not-there\" not found",
+      "syncResult": {
+        "resources": [
+          {
+            "group": "",
+            "version": "v1",
+            "kind": "Service",
+            "namespace": "not-there",
+            "name": "kustomize-guestbook-ui",
+            "status": "SyncFailed",
+            "message": "namespaces \"not-there\" not found",
+            "hookPhase": "Failed",
+            "syncPhase": "Sync"
+          },
+          {
+            "group": "",
+            "version": "v1",
+            "kind": "Service",
+            "namespace": "not-there",
+            "name": "guestbook-ui",
+            "status": "SyncFailed",
+            "message": "namespaces \"not-there\" not found",
+            "hookPhase": "Failed",
+            "syncPhase": "Sync"
+          },
+          {
+            "group": "apps",
+            "version": "v1",
+            "kind": "Deployment",
+            "namespace": "not-there",
+            "name": "kustomize-guestbook-ui",
+            "status": "SyncFailed",
+            "message": "namespaces \"not-there\" not found",
+            "hookPhase": "Failed",
+            "syncPhase": "Sync",
+            "images": [
+              "gcr.io/google-samples/gb-frontend:v5"
+            ]
+          },
+          {
+            "group": "apps",
+            "version": "v1",
+            "kind": "Deployment",
+            "namespace": "not-there",
+            "name": "guestbook-ui",
+            "status": "SyncFailed",
+            "message": "namespaces \"not-there\" not found",
+            "hookPhase": "Failed",
+            "syncPhase": "Sync",
+            "images": [
+              "gcr.io/google-samples/gb-frontend:v5"
+            ]
+          }
+        ],
+        "revision": "",
+        "source": {
+          "repoURL": ""
+        },
+        "sources": [
+          {
+            "repoURL": "https://github.com/argoproj/argocd-example-apps.git",
+            "path": "guestbook",
+            "targetRevision": "HEAD"
+          },
+          {
+            "repoURL": "https://github.com/argoproj/argocd-example-apps.git",
+            "path": "kustomize-guestbook",
+            "targetRevision": "HEAD"
+          }
+        ],
+        "revisions": [
+          "8088f4c0d970abb09e250248cc97e35623447cb5",
+          "8088f4c0d970abb09e250248cc97e35623447cb5"
+        ]
+      },
+      "startedAt": "2026-12-24T13:08:13Z",
+      "finishedAt": "2026-12-24T13:08:14Z"
+    },
+    "summary": {},
+    "resourceHealthSource": "appTree",
+    "sourceTypes": [
+      "Directory",
+      "Kustomize"
+    ],
+    "controllerNamespace": "argocd",
+    "sourceHydrator": {}
+  }
+}

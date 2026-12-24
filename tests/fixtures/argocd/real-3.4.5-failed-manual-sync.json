@@ -1,0 +1,126 @@
+{
+  "metadata": {
+    "name": "head-one-source",
+    "namespace": "argocd",
+    "resourceVersion": "28605",
+    "generation": 7,
+    "creationTimestamp": "2026-12-24T13:06:37Z"
+  },
+  "spec": {
+    "source": {
+      "repoURL": "https://github.com/argoproj/argocd-example-apps.git",
+      "path": "guestbook",
+      "targetRevision": "HEAD"
+    },
+    "destination": {
+      "server": "https://kubernetes.default.svc",
+      "namespace": "not-there"
+    },
+    "project": "default"
+  },
+  "status": {
+    "resources": [
+      {
+        "version": "v1",
+        "kind": "Service",
+        "namespace": "not-there",
+        "name": "guestbook-ui",
+        "status": "OutOfSync",
+        "health": {
+          "status": "Missing"
+        }
+      },
+      {
+        "group": "apps",
+        "version": "v1",
+        "kind": "Deployment",
+        "namespace": "not-there",
+        "name": "guestbook-ui",
+        "status": "OutOfSync",
+        "health": {
+          "status": "Missing"
+        }
+      }
+    ],
+    "sync": {
+      "status": "OutOfSync",
+      "comparedTo": {
+        "source": {
+          "repoURL": "https://github.com/argoproj/argocd-example-apps.git",
+          "path": "guestbook",
+          "targetRevision": "HEAD"
+        },
+        "destination": {
+          "server": "https://kubernetes.default.svc",
+          "namespace": "not-there"
+        }
+      },
+      "revision": "8088f4c0d970abb09e250248cc97e35623447cb5"
+    },
+    "health": {
+      "status": "Missing",
+      "lastTransitionTime": "2026-12-24T13:08:01Z"
+    },
+    "reconciledAt": "2026-12-24T13:08:13Z",
+    "operationState": {
+      "operation": {
+        "sync": {
+          "revision": "8088f4c0d970abb09e250248cc97e35623447cb5",
+          "source": {
+            "repoURL": "https://github.com/argoproj/argocd-example-apps.git",
+            "path": "guestbook",
+            "targetRevision": "HEAD"
+          }
+        },
+        "initiatedBy": {
+          "username": "admin"
+        },
+        "retry": {}
+      },
+      "phase": "Failed",
+      "message": "one or more objects failed to apply, reason: namespaces \"not-there\" not found",
+      "syncResult": {
+        "resources": [
+          {
+            "group": "",
+            "version": "v1",
+            "kind": "Service",
+            "namespace": "not-there",
+            "name": "guestbook-ui",
+            "status": "SyncFailed",
+            "message": "namespaces \"not-there\" not found",
+            "hookPhase": "Failed",
+            "syncPhase": "Sync"
+          },
+          {
+            "group": "apps",
+            "version": "v1",
+            "kind": "Deployment",
+            "namespace": "not-there",
+            "name": "guestbook-ui",
+            "status": "SyncFailed",
+            "message": "namespaces \"not-there\" not found",
+            "hookPhase": "Failed",
+            "syncPhase": "Sync",
+            "images": [
+              "gcr.io/google-samples/gb-frontend:v5"
+            ]
+          }
+        ],
+        "revision": "8088f4c0d970abb09e250248cc97e35623447cb5",
+        "source": {
+          "repoURL": "https://github.com/argoproj/argocd-example-apps.git",
+          "path": "guestbook",
+          "targetRevision": "HEAD"
+        }
+      },
+      "startedAt": "2026-12-24T13:08:12Z",
+      "finishedAt": "2026-12-24T13:08:13Z"
+    },
+    "sourceType": "Directory",
+    "summary": {},
+    "resourceHealthSource": "appTree",
+    "controllerNamespace": "argocd",
+    "sourceHydrator": {}
+  }
+}

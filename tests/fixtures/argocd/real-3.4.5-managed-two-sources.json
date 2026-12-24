@@ -1,0 +1,46 @@
+{
+  "items": [
+    {
+      "kind": "Service",
+      "namespace": "not-there",
+      "name": "guestbook-ui",
+      "targetState": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"annotations\":{\"argocd.argoproj.io/tracking-id\":\"head-two-sources:/Service:not-there/guestbook-ui\"},\"name\":\"guestbook-ui\",\"namespace\":\"not-there\"},\"spec\":{\"ports\":[{\"port\":80,\"targetPort\":80}],\"selector\":{\"app\":\"guestbook-ui\"}}}",
+      "liveState": "null",
+      "normalizedLiveState": "null",
+      "predictedLiveState": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"annotations\":{\"argocd.argoproj.io/tracking-id\":\"head-two-sources:/Service:not-there/guestbook-ui\"},\"name\":\"guestbook-ui\",\"namespace\":\"not-there\"},\"spec\":{\"ports\":[{\"port\":80,\"targetPort\":80}],\"selector\":{\"app\":\"guestbook-ui\"}}}",
+      "modified": true
+    },
+    {
+      "kind": "Service",
+      "namespace": "not-there",
+      "name": "kustomize-guestbook-ui",
+      "targetState": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"annotations\":{\"argocd.argoproj.io/tracking-id\":\"head-two-sources:/Service:not-there/kustomize-guestbook-ui\"},\"name\":\"kustomize-guestbook-ui\",\"namespace\":\"not-there\"},\"spec\":{\"ports\":[{\"port\":80,\"targetPort\":80}],\"selector\":{\"app\":\"guestbook-ui\"}}}",
+      "liveState": "null",
+      "normalizedLiveState": "null",
+      "predictedLiveState": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"annotations\":{\"argocd.argoproj.io/tracking-id\":\"head-two-sources:/Service:not-there/kustomize-guestbook-ui\"},\"name\":\"kustomize-guestbook-ui\",\"namespace\":\"not-there\"},\"spec\":{\"ports\":[{\"port\":80,\"targetPort\":80}],\"selector\":{\"app\":\"guestbook-ui\"}}}",
+      "modified": true
+    },
+    {
+      "group": "apps",
+      "kind": "Deployment",
+      "namespace": "not-there",
+      "name": "guestbook-ui",
+      "targetState": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"annotations\":{\"argocd.argoproj.io/tracking-id\":\"head-two-sources:apps/Deployment:not-there/guestbook-ui\"},\"name\":\"guestbook-ui\",\"namespace\":\"not-there\"},\"spec\":{\"replicas\":1,\"revisionHistoryLimit\":3,\"selector\":{\"matchLabels\":{\"app\":\"guestbook-ui\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"guestbook-ui\"}},\"spec\":{\"containers\":[{\"image\":\"gcr.io/google-samples/gb-frontend:v5\",\"name\":\"guestbook-ui\",\"ports\":[{\"containerPort\":80}]}]}}}}",
+      "liveState": "null",
+      "normalizedLiveState": "null",
+      "predictedLiveState": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"annotations\":{\"argocd.argoproj.io/tracking-id\":\"head-two-sources:apps/Deployment:not-there/guestbook-ui\"},\"name\":\"guestbook-ui\",\"namespace\":\"not-there\"},\"spec\":{\"replicas\":1,\"revisionHistoryLimit\":3,\"selector\":{\"matchLabels\":{\"app\":\"guestbook-ui\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"guestbook-ui\"}},\"spec\":{\"containers\":[{\"image\":\"gcr.io/google-samples/gb-frontend:v5\",\"name\":\"guestbook-ui\",\"ports\":[{\"containerPort\":80}]}]}}}}",
+      "modified": true
+    },
+    {
+      "group": "apps",
+      "kind": "Deployment",
+      "namespace": "not-there",
+      "name": "kustomize-guestbook-ui",
+      "targetState": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"annotations\":{\"argocd.argoproj.io/tracking-id\":\"head-two-sources:apps/Deployment:not-there/kustomize-guestbook-ui\"},\"name\":\"kustomize-guestbook-ui\",\"namespace\":\"not-there\"},\"spec\":{\"replicas\":1,\"revisionHistoryLimit\":3,\"selector\":{\"matchLabels\":{\"app\":\"guestbook-ui\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"guestbook-ui\"}},\"spec\":{\"containers\":[{\"image\":\"gcr.io/google-samples/gb-frontend:v5\",\"name\":\"guestbook-ui\",\"ports\":[{\"containerPort\":80}]}]}}}}",
+      "liveState": "null",
+      "normalizedLiveState": "null",
+      "predictedLiveState": "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"annotations\":{\"argocd.argoproj.io/tracking-id\":\"head-two-sources:apps/Deployment:not-there/kustomize-guestbook-ui\"},\"name\":\"kustomize-guestbook-ui\",\"namespace\":\"not-there\"},\"spec\":{\"replicas\":1,\"revisionHistoryLimit\":3,\"selector\":{\"matchLabels\":{\"app\":\"guestbook-ui\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"guestbook-ui\"}},\"spec\":{\"containers\":[{\"image\":\"gcr.io/google-samples/gb-frontend:v5\",\"name\":\"guestbook-ui\",\"ports\":[{\"containerPort\":80}]}]}}}}",
+      "modified": true
+    }
+  ]
+}
