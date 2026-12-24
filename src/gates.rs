@@ -18,6 +18,11 @@
 //!   on, and its note names what Argo CD reports;
 //! - nothing otherwise: the wait stays open, and its expiry ends it.
 //!
+//! A read that fails never fails the wait: the access may be fixed while it
+//! waits. The wait's note says what went wrong: at once when Argo CD
+//! refused, and after [`FAILED_PASSES_BEFORE_NOTE`] failed passes in a row
+//! when the next pass may well succeed.
+//!
 //! Each wait reads the Argo CD of the connection its Run chose
 //! (`connections.argocd`, `default` when the step named none) and no other
 //! ([`crate::connections`]). A wait whose connection is suspended is not
@@ -54,7 +59,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::argo::{application_ref, Application, ApplicationTree, ManagedResources};
-use crate::assess::{assess, clip, Status};
+use crate::assess::{assess, clean_label, clip, Status};
 use crate::broker::{encode_component, BrokerError};
 use crate::connections::{chosen, Connections, Lookup};
 use crate::snapshot::{now_ms, Snapshot, Snapshots, WaitId};
@@ -88,6 +93,11 @@ pub const GATE_READS_AT_ONCE: usize = 4;
 /// open: without reuse it held the wait for one pass, with it for at most
 /// this many.
 pub const PASSES_PER_MANAGED_READ: u32 = 4;
+/// How many passes in a row must fail to read a wait before its note says
+/// so, for a failure that may be gone on the next pass: 45 s at the default
+/// 15 s gate interval. One lost read then leaves the usual reason on the Run
+/// page instead of replacing it for one pass.
+pub const FAILED_PASSES_BEFORE_NOTE: u32 = 3;
 /// The longest body read from the gate API.
 const MAX_API_BODY_BYTES: usize = 8 * 1024 * 1024;
 
@@ -201,6 +211,77 @@ fn synced_revision(app: &Application) -> String {
     }
 }
 
+/// What a wait's note says while its reads fail.
+struct UnreadNote {
+    text: String,
+    /// Post it on the first failed pass. Otherwise only after
+    /// [`FAILED_PASSES_BEFORE_NOTE`] of them in a row.
+    at_once: bool,
+}
+
+/// The note for a read of `app` through `connection` that ended in `error`.
+///
+/// Everyone who can see the Run reads it, so it holds the status and never
+/// the response's body, which is only logged. Argo CD answers 403 both for
+/// an Application the token may not read and for one that does not exist, so
+/// the note names both and says of neither that it is so.
+fn unread_note(app: &str, connection: &str, error: &BrokerError) -> UnreadNote {
+    let app = clean_label(app);
+    let (what, at_once) = match error {
+        BrokerError::Status {
+            status,
+            from_upstream: true,
+            ..
+        } => match *status {
+            403 => (
+                format!(
+                    "Argo CD refused (403) to show Application `{app}` through connection `{connection}`. \
+                     Its token may not read it, or there is no Application of that name: \
+                     Argo CD answers both the same way."
+                ),
+                true,
+            ),
+            401 => (
+                format!(
+                    "Argo CD did not accept the token of connection `{connection}` (401). \
+                     An org admin can bind a new one."
+                ),
+                true,
+            ),
+            404 => (
+                format!(
+                    "Argo CD answered 404 for Application `{app}` through connection `{connection}`."
+                ),
+                true,
+            ),
+            other => (
+                format!("Argo CD answered {other} through connection `{connection}`."),
+                false,
+            ),
+        },
+        // The broker's own 502 and 504 say that Argo CD did not answer it.
+        BrokerError::Status {
+            status: 502 | 504, ..
+        }
+        | BrokerError::Token(_)
+        | BrokerError::Transport(_)
+        | BrokerError::Decode(_) => (
+            format!("Argo CD could not be read through connection `{connection}`."),
+            false,
+        ),
+        BrokerError::Status { status, .. } => (
+            format!(
+                "Scarab did not pass on the read through connection `{connection}` ({status})."
+            ),
+            false,
+        ),
+    };
+    UnreadNote {
+        text: format!("{what} The gate goes on waiting."),
+        at_once,
+    }
+}
+
 /// A client of the gate API, at the broker's address.
 #[derive(Clone)]
 pub struct GateApi {
@@ -211,6 +292,9 @@ pub struct GateApi {
     /// The note last posted on each open wait, so a note is posted when the
     /// reason changes, not every pass.
     noted: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<WaitId, String>>>,
+    /// How many passes in a row failed to read each open wait, for the
+    /// failures whose note is held back ([`FAILED_PASSES_BEFORE_NOTE`]).
+    failed_passes: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<WaitId, u32>>>,
     /// Each open wait's last full read that left it waiting.
     /// In memory only: a restarted plugin reads every wait again.
     last_read: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<WaitId, LastRead>>>,
@@ -258,6 +342,7 @@ impl GateApi {
             token_file,
             request_timeout,
             noted: Default::default(),
+            failed_passes: Default::default(),
             last_read: Default::default(),
             snapshots: Snapshots::default(),
         })
@@ -318,6 +403,46 @@ impl GateApi {
                 Err(e)
             }
         }
+    }
+
+    /// [`GateApi::note_if_changed`], for a pass: a note that cannot be
+    /// posted never holds the wait up, so it is only logged.
+    async fn note(&self, gate: &PendingGate, why: &str) {
+        if let Err(e) = self.note_if_changed(gate, why).await {
+            tracing::debug!(error = %e, status = ?e.status(), "argocd: gate note not posted");
+        }
+    }
+
+    /// One of this pass's reads of `gate`'s `app` ended in `error`: say why
+    /// on the Run, now or once enough passes in a row have failed. The wait
+    /// stays open for the next pass.
+    async fn note_unread(&self, gate: &PendingGate, app: &str, error: &BrokerError) {
+        let note = unread_note(app, gate.connection(), error);
+        let due = {
+            let mut failed = self.failed_passes.lock().unwrap_or_else(|p| p.into_inner());
+            let passes = failed.entry(Self::wait_key(gate)).or_insert(0);
+            // A refusal's note stays until three later passes in a row fail
+            // some other way.
+            *passes = if note.at_once {
+                0
+            } else {
+                passes.saturating_add(1)
+            };
+            note.at_once || *passes >= FAILED_PASSES_BEFORE_NOTE
+        };
+        if due {
+            self.note(gate, &note.text).await;
+        }
+    }
+
+    /// A pass made every read it needed of `gate`. Not called after the
+    /// first read of two: managed resources that fail each time would then
+    /// never add up.
+    fn reads_completed(&self, gate: &PendingGate) {
+        self.failed_passes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&Self::wait_key(gate));
     }
 
     /// Why `gate` still waits, from its last full read, when `application`
@@ -392,13 +517,17 @@ impl GateApi {
             .remove(&Self::wait_key(gate));
     }
 
-    /// Forget the notes and reads of waits that are no longer open. A wait
-    /// with a read here closed without the plugin answering it (it expired,
-    /// a person rejected it, its Run was cancelled): keep its last view for
-    /// the step panel ([`Snapshots::close`]).
+    /// Forget the notes, failed passes and reads of waits that are no longer
+    /// open. A wait with a read here closed without the plugin answering it
+    /// (it expired, a person rejected it, its Run was cancelled): keep its
+    /// last view for the step panel ([`Snapshots::close`]).
     async fn forget_closed_waits(&self, gates: &[PendingGate]) {
         let open: std::collections::HashSet<WaitId> = gates.iter().map(Self::wait_key).collect();
         self.noted
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|k, _| open.contains(k));
+        self.failed_passes
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .retain(|k, _| open.contains(k));
@@ -455,6 +584,8 @@ impl GateApi {
         if !status.is_success() {
             return Err(BrokerError::Status {
                 status: status.as_u16(),
+                // Scarab's own answer, whatever headers it carries.
+                from_upstream: false,
                 retry_after: None,
                 body: String::from_utf8_lossy(&bytes[..bytes.len().min(64 * 1024)]).into_owned(),
             });
@@ -525,10 +656,12 @@ pub struct PassReport {
     pub failed: Vec<String>,
     pub waiting: Vec<String>,
     /// Why each wait in `waiting` is not answered yet, by the same key.
-    /// Core has no place for it, so it is only logged (when it changes).
+    /// It is also the wait's note on the Run page
+    /// ([`GateApi::note_if_changed`]), and is logged when it changes.
     pub waiting_why: std::collections::BTreeMap<String, String>,
     /// Waits not answered this pass: an input missing, Argo unreadable, or
-    /// the answer refused. Logged and tried again next pass.
+    /// the answer refused. Logged and tried again next pass. The note of a
+    /// wait Argo CD was not read for says why, without the response's body.
     pub errors: Vec<String>,
     /// Waits not read this pass because their connection is suspended or
     /// not bound, by the same key as `waiting_why`, with why. Logged when
@@ -622,9 +755,7 @@ async fn resolve_one(connections: &Connections, api: &GateApi, gate: &PendingGat
             );
             // Once per reason, as every note: the Run page says why the
             // wait does not move.
-            if let Err(e) = api.note_if_changed(gate, &why).await {
-                tracing::debug!(error = %e, status = ?e.status(), "argocd: gate note not posted");
-            }
+            api.note(gate, &why).await;
             return Outcome::Held(why);
         }
         Lookup::Unknown => {
@@ -655,7 +786,10 @@ async fn resolve_one(connections: &Connections, api: &GateApi, gate: &PendingGat
     let path = format!("/api/v1/applications/{}", encode_component(name));
     let application: Application = match argo.get(&path, &query).await {
         Ok(a) => a,
-        Err(e) => return Outcome::Error(format!("reading `{app}`: {e}")),
+        Err(e) => {
+            api.note_unread(gate, app, &e).await;
+            return Outcome::Error(format!("reading `{app}`: {e}"));
+        }
     };
     let (verdict, managed) = match api.reuse_wait(gate, &application) {
         Some(why) => (Judgement::Wait { why }, None),
@@ -663,7 +797,10 @@ async fn resolve_one(connections: &Connections, api: &GateApi, gate: &PendingGat
             let managed: ManagedResources =
                 match argo.get(&format!("{path}/managed-resources"), &query).await {
                     Ok(m) => m,
-                    Err(e) => return Outcome::Error(format!("reading `{app}`: {e}")),
+                    Err(e) => {
+                        api.note_unread(gate, app, &e).await;
+                        return Outcome::Error(format!("reading `{app}`: {e}"));
+                    }
                 };
             let verdict = judge(&application, &managed, image);
             if let Judgement::Wait { why } = &verdict {
@@ -674,6 +811,7 @@ async fn resolve_one(connections: &Connections, api: &GateApi, gate: &PendingGat
             (verdict, Some(managed))
         }
     };
+    api.reads_completed(gate);
     if let Err(e) = api.answer(gate, &verdict).await {
         return Outcome::Error(format!("answering: {e}"));
     }
@@ -705,11 +843,7 @@ async fn resolve_one(connections: &Connections, api: &GateApi, gate: &PendingGat
         Judgement::Pass { .. } => Outcome::Released,
         Judgement::Fail { .. } => Outcome::Failed,
         Judgement::Wait { why } => {
-            // A status line for the Run page: a note that cannot be posted
-            // never holds the wait up.
-            if let Err(e) = api.note_if_changed(gate, &why).await {
-                tracing::debug!(error = %e, status = ?e.status(), "argocd: gate note not posted");
-            }
+            api.note(gate, &why).await;
             Outcome::Waiting(why)
         }
     }

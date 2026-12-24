@@ -37,6 +37,10 @@ const MAX_BROKER_BODY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ARGOCD_BODY_BYTES: usize = 64 * 1024 * 1024;
 /// How much of an error body is kept: it is only logged.
 const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+/// The response header that names the connection. The broker sets it only on
+/// a response of Argo CD's, and drops one Argo CD sends; its own refusals
+/// and errors have none.
+const CONNECTION_HEADER: &str = "x-scarab-connection";
 
 #[derive(Debug)]
 pub enum BrokerError {
@@ -47,6 +51,9 @@ pub enum BrokerError {
     /// A response other than 2xx.
     Status {
         status: u16,
+        /// Argo CD answered it, through the broker. `false`: Scarab did,
+        /// the broker or the gate API.
+        from_upstream: bool,
         retry_after: Option<Duration>,
         body: String,
     },
@@ -239,6 +246,7 @@ impl Broker {
             return Ok(resp);
         }
         let status = resp.status().as_u16();
+        let from_upstream = resp.headers().contains_key(CONNECTION_HEADER);
         let retry_after = retry_after(resp.headers());
         // Only logged: a bounded prefix, never the whole of a hostile body.
         let body = match read_capped(resp, MAX_ERROR_BODY_BYTES, true).await {
@@ -247,6 +255,7 @@ impl Broker {
         };
         Err(BrokerError::Status {
             status,
+            from_upstream,
             retry_after,
             body,
         })
