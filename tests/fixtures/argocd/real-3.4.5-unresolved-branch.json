@@ -1,0 +1,88 @@
+{
+  "apiVersion": "argoproj.io/v1alpha1",
+  "kind": "Application",
+  "metadata": {
+    "creationTimestamp": "2026-12-24T13:06:37Z",
+    "generation": 7,
+    "name": "branch-not-there",
+    "namespace": "argocd",
+    "resourceVersion": "28670"
+  },
+  "spec": {
+    "destination": {
+      "namespace": "not-there",
+      "server": "https://kubernetes.default.svc"
+    },
+    "project": "default",
+    "source": {
+      "path": "guestbook",
+      "repoURL": "https://github.com/argoproj/argocd-example-apps.git",
+      "targetRevision": "HEAD"
+    }
+  },
+  "status": {
+    "controllerNamespace": "argocd",
+    "health": {
+      "lastTransitionTime": "2026-12-24T13:08:01Z",
+      "status": "Missing"
+    },
+    "operationState": {
+      "finishedAt": "2026-12-24T13:08:37Z",
+      "message": "ComparisonError: Failed to load target state: failed to generate manifest for source 1 of 1: rpc error: code = Unknown desc = unable to resolve 'no-such-branch' to a commit SHA",
+      "operation": {
+        "initiatedBy": {
+          "username": "kubectl"
+        },
+        "retry": {},
+        "sync": {
+          "revision": "no-such-branch"
+        }
+      },
+      "phase": "Error",
+      "startedAt": "2026-12-24T13:08:37Z",
+      "syncResult": {
+        "revision": "no-such-branch",
+        "source": {
+          "path": "guestbook",
+          "repoURL": "https://github.com/argoproj/argocd-example-apps.git",
+          "targetRevision": "HEAD"
+        }
+      }
+    },
+    "reconciledAt": "2026-12-24T13:08:37Z",
+    "resourceHealthSource": "appTree",
+    "resources": [
+      {
+        "kind": "Service",
+        "name": "guestbook-ui",
+        "namespace": "not-there",
+        "status": "OutOfSync",
+        "version": "v1"
+      },
+      {
+        "group": "apps",
+        "kind": "Deployment",
+        "name": "guestbook-ui",
+        "namespace": "not-there",
+        "status": "OutOfSync",
+        "version": "v1"
+      }
+    ],
+    "sourceType": "Directory",
+    "sync": {
+      "comparedTo": {
+        "destination": {
+          "namespace": "not-there",
+          "server": "https://kubernetes.default.svc"
+        },
+        "source": {
+          "path": "guestbook",
+          "repoURL": "https://github.com/argoproj/argocd-example-apps.git",
+          "targetRevision": "HEAD"
+        }
+      },
+      "revision": "8088f4c0d970abb09e250248cc97e35623447cb5",
+      "status": "OutOfSync"
+    }
+  }
+}

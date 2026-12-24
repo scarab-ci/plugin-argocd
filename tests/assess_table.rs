@@ -1,5 +1,5 @@
 //! Table tests of the plugin's pure library code against Argo CD-shaped JSON
-//! (`tests/fixtures/argocd/`, synthetic: realistic `Application` and
+//! (`tests/fixtures/argocd/`, synthetic but for `real-*`: realistic `Application` and
 //! managed-resources shapes, `targetState` as Argo's JSON-in-a-string).
 //!
 //! - **version** (ADR-0070 §4): target pod-template images, hooks excluded,
@@ -396,4 +396,40 @@ fn a_docker_hub_short_name_in_the_manifest_matches_its_full_form() {
         Judgement::Wait { why } => assert!(why.contains("`busybox:1.36.1`"), "{why}"),
         other => panic!("expected a wait, got {other:?}"),
     }
+}
+
+/// Recorded from Argo CD 3.4.5, not synthetic: apps of
+/// `argoproj/argocd-example-apps` whose namespace does not exist. A person's
+/// sync of `HEAD` through Argo's API is stored with the commit, for several
+/// sources in `revisions` beside an empty `revision`. An `operation` written into
+/// the Application keeps `HEAD`, and its result has the commit.
+#[test]
+fn a_real_failed_manual_sync_of_head_is_failed() {
+    for name in [
+        "real-3.4.5-failed-manual-sync.json",
+        "real-3.4.5-failed-manual-sync-two-sources.json",
+        "real-3.4.5-failed-raw-head.json",
+    ] {
+        let got = assess(&app(name));
+        assert_eq!(got.status, Status::Failed, "{name}: {got:?}");
+        assert!(got.label.contains("not-there"), "{name}: {got:?}");
+    }
+}
+
+/// Recorded like those above. A branch that Argo cannot resolve stays a name in
+/// the result, so the failure cannot be told from one of another revision: the
+/// wait goes on. Argo's API refuses such a sync before it starts.
+#[test]
+fn a_real_failed_sync_of_a_branch_that_is_not_there_keeps_waiting() {
+    let got = assess(&app("real-3.4.5-unresolved-branch.json"));
+    assert_eq!(got.status, Status::InProgress, "{got:?}");
+}
+
+#[test]
+fn a_real_answer_with_two_sources_has_its_image() {
+    let images = target_images(&managed("real-3.4.5-managed-two-sources.json"));
+    assert_eq!(
+        version_of(&images).as_deref(),
+        Some("gcr.io/google-samples/gb-frontend:v5")
+    );
 }
