@@ -104,6 +104,13 @@ What the plugin does with each connection:
   the last read of the list, say), the wait stays open, the plugin logs a
   warning, and it reads the wait once the list has it. It never reads
   another connection in its place.
+- When Argo CD or Scarab's broker refuses or fails a read, the wait stays
+  open and is read again on the next pass. The Run page's note on it names
+  the connection and says what went wrong. It never holds the response's
+  text, which is only in the plugin's log. A 401, 403 or 404 from Argo CD is
+  noted at once, anything else after three failed passes in a row (45 s).
+  Argo CD answers 403 for an Application that does not exist as well as for
+  one its token may not read, so that note names both.
 
 ## What a pipeline author can read
 

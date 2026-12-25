@@ -11,8 +11,9 @@
 //!   suspended connection; else checked against `manifest.json`'s read
 //!   rules with core's own matcher ([`scarab_plugin::match_read_request`],
 //!   403 on a refusal), then forwarded to that connection's fake Argo CD
-//!   with the Argo token, which only the broker holds. Every forwarded
-//!   response carries `x-scarab-connection: <name>`. The short route
+//!   with the Argo token, which only the broker holds. Every response of
+//!   Argo CD's carries `x-scarab-connection: <name>`, and the broker's own
+//!   refusals and errors do not. The short route
 //!   `/_scarab/plugin/v1/connections/argocd/…` is not served: the plugin
 //!   calls the named route for `default` too;
 //! - the gate API: `GET /v1/orgs/{org}/gates` lists the open waits (404 for
@@ -26,7 +27,8 @@
 //! plugin calls against `tests/fixtures/broker_routes.json`.
 //!
 //! A test can make one Argo path hang, answer late, or answer with an error
-//! status, and make the gate API refuse one answer.
+//! status, as Argo CD or as the broker itself, and make the gate API refuse
+//! one answer.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -67,8 +69,10 @@ pub enum Upstream {
     Hang,
     /// Answers after this long.
     Delay(Duration),
-    /// Answers this status, with a `Retry-After: 1` on a 429 or 503.
+    /// Argo CD answers this status, with a `Retry-After: 1` on a 429 or 503.
     Status(u16),
+    /// The broker answers this status itself, without `x-scarab-connection`.
+    BrokerStatus(u16),
 }
 
 /// One request, as the broker saw it.
@@ -406,7 +410,11 @@ async fn proxy(
         });
         (inner.upstream.get(&argo_path).cloned(), bound.argo)
     };
-    let mut resp = forward(upstream, argo, &argo_path, uri.query()).await;
+    forward(upstream, argo, &name, &argo_path, uri.query()).await
+}
+
+/// `resp` as the broker passes on an answer of connection `name`'s Argo CD.
+fn from_argo(name: &str, mut resp: Response) -> Response {
     resp.headers_mut()
         .insert("x-scarab-connection", name.parse().unwrap());
     resp
@@ -416,6 +424,7 @@ async fn proxy(
 async fn forward(
     upstream: Option<Upstream>,
     argo: Router,
+    connection: &str,
     argo_path: &str,
     query: Option<&str>,
 ) -> Response {
@@ -436,7 +445,11 @@ async fn forward(
                 resp.headers_mut()
                     .insert("retry-after", "1".parse().unwrap());
             }
-            return resp;
+            return from_argo(connection, resp);
+        }
+        Some(Upstream::BrokerStatus(s)) => {
+            let status = StatusCode::from_u16(s).unwrap();
+            return (status, Json(json!({ "error": format!("broker {s}") }))).into_response();
         }
         None => {}
     }
@@ -451,7 +464,7 @@ async fn forward(
         .header("authorization", format!("Bearer {ARGO_TOKEN}"))
         .body(Body::empty())
         .unwrap();
-    argo.oneshot(req).await.unwrap().into_response()
+    from_argo(connection, argo.oneshot(req).await.unwrap().into_response())
 }
 
 async fn list_gates(

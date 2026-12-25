@@ -229,6 +229,177 @@ async fn an_error_status_on_a_read_leaves_the_wait_open_for_the_next_pass() {
     }
 }
 
+/// The text of every note posted, in order.
+fn notes(w: &World) -> Vec<String> {
+    let notes = w.fb.lock().notes.clone();
+    notes
+        .iter()
+        .map(|(_, body)| body["note"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// `web` as Argo CD shows it before its auto-sync: the wait goes on.
+fn out_of_sync(w: &World) {
+    w.fake.put_app(
+        "argocd",
+        "web",
+        FakeAppSpec {
+            sync: "OutOfSync".into(),
+            ..live_spec()
+        },
+    );
+}
+
+const WEB: &str = "/api/v1/applications/web";
+const WEB_MANAGED: &str = "/api/v1/applications/web/managed-resources";
+
+#[tokio::test]
+async fn a_403_from_argo_is_noted_once_and_the_usual_reason_comes_back_when_it_can_be_read() {
+    let w = World::new(Duration::from_secs(5)).await;
+    out_of_sync(&w);
+    w.waits(&["web"]);
+    let first = w.pass().await;
+    let usual = first.waiting_why[&key("web")].clone();
+    assert_eq!(notes(&w), std::slice::from_ref(&usual));
+
+    w.upstream(WEB, Upstream::Status(403));
+    for _ in 0..3 {
+        let report = w.pass().await;
+        assert_eq!(report.errors.len(), 1, "{report:?}");
+        assert!(report.failed.is_empty(), "{report:?}");
+    }
+    let posted = notes(&w);
+    assert_eq!(posted.len(), 2, "one note, not one a pass: {posted:?}");
+    // Argo CD answers 403 for a missing Application too, so the note says
+    // both, and nothing of the response but its status.
+    assert_eq!(
+        posted[1],
+        "Argo CD refused (403) to show Application `web` through connection `default`. \
+         Its token may not read it, or there is no Application of that name: \
+         Argo CD answers both the same way. The gate goes on waiting."
+    );
+    assert!(w.answered_steps().is_empty(), "the gate is not failed");
+    assert_eq!(w.pending_steps(), ["live-web"]);
+
+    // Readable again and unchanged: the reason comes from the reused read,
+    // and replaces the note all the same.
+    w.clear_upstream();
+    assert_eq!(w.pass().await, first);
+    assert_eq!(reads_of(&w, "web").1, 1, "the managed resources read once");
+    assert_eq!(notes(&w).last(), Some(&usual));
+    assert_eq!(notes(&w).len(), 3);
+
+    w.live("web");
+    assert_eq!(w.pass().await.released, [key("web")]);
+}
+
+#[tokio::test]
+async fn a_401_or_404_from_argo_is_noted_on_the_first_pass() {
+    for (status, says) in [
+        (
+            401u16,
+            "Argo CD did not accept the token of connection `default` (401).",
+        ),
+        (
+            404,
+            "Argo CD answered 404 for Application `web` through connection `default`.",
+        ),
+    ] {
+        // On either read.
+        for path in [WEB, WEB_MANAGED] {
+            let w = World::new(Duration::from_secs(5)).await;
+            w.live("web");
+            w.upstream(path, Upstream::Status(status));
+            w.waits(&["web"]);
+            w.pass().await;
+            let posted = notes(&w);
+            assert_eq!(posted.len(), 1, "{status} on {path}: {posted:?}");
+            assert!(posted[0].starts_with(says), "{status}: {posted:?}");
+            assert!(
+                !posted[0].contains("upstream"),
+                "the note shows the response's body: {posted:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_failure_that_may_pass_is_noted_on_the_third_failed_pass_in_a_row() {
+    let w = World::new(Duration::from_secs(5)).await;
+    out_of_sync(&w);
+    w.waits(&["web"]);
+    let usual = w.pass().await.waiting_why[&key("web")].clone();
+
+    // Two failed passes, then a good one: the count starts over.
+    w.upstream(WEB, Upstream::Status(503));
+    w.pass().await;
+    w.pass().await;
+    w.clear_upstream();
+    w.pass().await;
+    w.upstream(WEB, Upstream::Status(503));
+    w.pass().await;
+    w.pass().await;
+    assert_eq!(notes(&w), std::slice::from_ref(&usual));
+
+    w.pass().await;
+    w.pass().await;
+    assert_eq!(
+        notes(&w),
+        [
+            usual,
+            "Argo CD answered 503 through connection `default`. The gate goes on waiting.".into()
+        ]
+    );
+    assert!(w.answered_steps().is_empty());
+}
+
+#[tokio::test]
+async fn managed_resources_that_fail_every_pass_are_noted_though_the_application_reads() {
+    let w = World::new(Duration::from_secs(5)).await;
+    w.live("web");
+    w.upstream(WEB_MANAGED, Upstream::Status(503));
+    w.waits(&["web"]);
+    w.pass().await;
+    w.pass().await;
+    assert!(notes(&w).is_empty(), "{:?}", notes(&w));
+    w.pass().await;
+    let posted = notes(&w);
+    assert_eq!(posted.len(), 1, "{posted:?}");
+    assert!(posted[0].starts_with("Argo CD answered 503"), "{posted:?}");
+}
+
+#[tokio::test]
+async fn the_brokers_own_answer_is_not_noted_as_argo_cds() {
+    for (status, says) in [
+        (
+            403u16,
+            "Scarab did not pass on the read through connection `default` (403).",
+        ),
+        (
+            429,
+            "Scarab did not pass on the read through connection `default` (429).",
+        ),
+        (
+            502,
+            "Argo CD could not be read through connection `default`.",
+        ),
+    ] {
+        let w = World::new(Duration::from_secs(5)).await;
+        w.live("web");
+        w.upstream(WEB, Upstream::BrokerStatus(status));
+        w.waits(&["web"]);
+        w.pass().await;
+        w.pass().await;
+        assert!(notes(&w).is_empty(), "{status}: {:?}", notes(&w));
+        w.pass().await;
+        assert_eq!(
+            notes(&w),
+            [format!("{says} The gate goes on waiting.")],
+            "{status}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_409_on_the_answer_is_reported_and_the_pass_goes_on() {
     // The gate API answers 409 to a wait that passed its expiry (or whose
@@ -273,7 +444,7 @@ async fn the_plugin_sends_its_own_rotating_token_and_never_the_argo_token() {
     w.waits(&["web"]);
     let report = w.pass().await;
     assert_eq!(report.waiting, [key("web")]);
-    // Why it waits is kept for the log (core has no place for it).
+    // Why it waits is in the report, which the plugin logs.
     assert!(
         report.waiting_why[&key("web")].contains("awaiting auto-sync"),
         "{report:?}"
