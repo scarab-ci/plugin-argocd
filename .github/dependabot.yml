@@ -1,0 +1,45 @@
+# Keeps the pins current: the commit SHAs in .github/workflows and the digests
+# in Dockerfile, each with the version beside it, and the crates. A release is
+# proposed once it is 14 days old. Changed by hand: cargo-chef and
+# cargo-auditable in Dockerfile, and the tools in scripts/sec/tools.sh.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+    ignore:
+      # Changed by hand, with rust-toolchain.toml and ci.yml: the image builds
+      # with the version rust-toolchain.toml names.
+      - dependency-name: rust
+    commit-message:
+      prefix: build
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+    ignore:
+      # The dev-dependency from Scarab: its tag is a Scarab version this plugin
+      # is tested against, and is changed by hand.
+      - dependency-name: scarab-plugin
+    groups:
+      crates:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    commit-message:
+      prefix: build
