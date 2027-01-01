@@ -1,0 +1,6 @@
+# Findings scripts/sec/image_scan.sh leaves out. Each entry names the package
+# it is about and says why it does not apply:
+#   - id: CVE-2026-0000
+#     purls: ["pkg:golang/example.com/module@1.2.3"]
+#     statement: why this image is not affected
+vulnerabilities: []

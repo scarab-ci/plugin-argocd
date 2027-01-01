@@ -1,0 +1,43 @@
+# Scan the newest release every week: a release does not change, and the list
+# of known CVEs does. image.yml scans the same way before a version tag names
+# an image.
+#
+# Fails on a critical finding that has a fix, and on a base past its end of
+# life. The fix is a new release. GitHub mails a failed run to the person who
+# last edited the schedule, and turns the schedule off after 60 days without
+# activity in the repository (the Actions tab turns it on again).
+name: image-scan
+
+on:
+  schedule:
+    # Mondays.
+    - cron: "37 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: image-scan-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Every tag, to find the newest version.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan the newest release
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/plugin-argocd
+        run: |
+          set -euo pipefail
+          tag=$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed -n 1p)
+          [ -n "$tag" ] || { echo "::error::no version tag"; exit 1; }
+          echo "newest release: $tag" | tee -a "$GITHUB_STEP_SUMMARY"
+          scripts/sec/image_scan.sh "$IMAGE:${tag#v}"
