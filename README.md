@@ -100,7 +100,10 @@ Add `--predicate-type https://cyclonedx.org/bom` to check the SBOMs instead, and
 `--format json` to get their text.
 
 Images of main (`edge`, `sha-<commit>`) are signed too, with `@refs/heads/main`
-at the end of the identity, or the tag when a release was made from that commit.
+at the end of the identity. A release is built again from the same commit, so its
+digest is not the one of `sha-<commit>`. `sha-<commit>` is set before the image
+is signed, and stays when the signing fails. `candidate-v<version>` is a
+release's image before its scan: do not install it.
 
 A release is scanned for known CVEs before its version tag is set, and the newest
 release every Monday (`.github/workflows/image-scan.yml`).

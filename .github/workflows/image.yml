@@ -7,7 +7,8 @@
 # Push to main or a `v*` tag, in this order, all on the digest of the
 # multi-arch image:
 #   build    amd64 and arm64, each pushed by digest
-#   merge    joins them into one image, tagged `sha-<commit>`
+#   merge    joins them into one image, tagged `sha-<commit>` (main) or
+#            `candidate-<tag>` (a tag), so a tag never moves main's signed image
 #   scan     an SBOM per platform, and known CVEs: a critical one with a fix, or
 #            a base past its end of life, stops a tag and is a warning on main
 #   sign     build provenance and SBOM attestations, then the cosign signature
@@ -125,13 +126,15 @@ jobs:
         id: push
         env:
           SOURCE: https://github.com/${{ github.repository }}
+          # Not scanned or signed yet.
+          NAME: ${{ github.ref == 'refs/heads/main' && format('sha-{0}', github.sha) || format('candidate-{0}', github.ref_name) }}
         run: |
           set -euo pipefail
           sources=()
           for f in /tmp/digests/*; do sources+=("$IMAGE@sha256:$(basename "$f")"); done
           docker buildx imagetools create --metadata-file /tmp/created.json \
             --annotation "index:org.opencontainers.image.source=$SOURCE" \
-            -t "$IMAGE:sha-$GITHUB_SHA" "${sources[@]}"
+            -t "$IMAGE:$NAME" "${sources[@]}"
           digest=$(jq -er '."containerimage.descriptor".digest' /tmp/created.json)
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "\`$IMAGE@$digest\`" >> "$GITHUB_STEP_SUMMARY"
